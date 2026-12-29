@@ -4,7 +4,7 @@ Lock {
       name: "hc_client"
       url: "https://github.com/maplepreneur/hemocortex.git"
       version: "0.0.1"
-      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
+      commit: "1e578830be1b2e982eafa3c03c0da2ed677e933b"
       hash: "blake3:2cf72c09a8765879581c2f74cb51494fea6a6c134f4cf17d57341c2ff1267361"
       path: "client"
       deps: ["sql"]
@@ -14,7 +14,7 @@ Lock {
       name: "hc_server"
       url: "https://github.com/maplepreneur/hemocortex.git"
       version: "0.0.1"
-      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
+      commit: "1e578830be1b2e982eafa3c03c0da2ed677e933b"
       hash: "blake3:ebc97975c0a4c5dc2a1ff2a909371b9d812bcbd1f0e3f9ed078de212f1baf247"
       path: "server"
       deps: ["hc_client", "hemocortex", "sql"]
@@ -24,8 +24,8 @@ Lock {
       name: "hemocortex"
       url: "https://github.com/maplepreneur/hemocortex.git"
       version: "0.0.1"
-      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
-      hash: "blake3:8f233518570733175d23106779d76bf26981699223dcfd694ea46f7b6def4f67"
+      commit: "1e578830be1b2e982eafa3c03c0da2ed677e933b"
+      hash: "blake3:db5d797c3f98f131f3be9798948ee7658bf3a35b7ccf6bbf8bf4b8ec5dab6c1b"
       path: "engine"
       deps: ["sql"]
       caps: [.Clock, .Fs]

@@ -2,6 +2,24 @@
 
 An opt-in [Vampiric Web](https://github.com/maplepreneur/vampiric-web) database extension for Blood 0.0.24. Use one `sql.Db` interface with an embedded [Hemocortex](https://github.com/maplepreneur/hemocortex) journal or an independent server on IPv4 loopback. Both paths use the same Blood engine. This package is experimental. Keep the current Vampiric default and use a fresh data directory.
 
+## Add to an existing project
+
+Pick a tested 40-character commit of this repository. From the application root, set `REV` to that commit and run the following.
+
+```sh
+blood pkg add "github:maplepreneur/vamp_hemocortex@${REV}" --caps Clock,Fs,Net
+```
+
+A generated Vampiric app already depends on `sql`. If the engine and client are transitive dependencies, add these entries to the existing `grants` list in `workspace.blood`.
+
+```blood
+Grant { via: ["vamp_hemocortex", "hemocortex"], caps: [.Clock, .Fs] },
+Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] },
+```
+
+Omit a grant for any package already declared as a direct workspace dependency. Run `blood pkg lock`, review the lock and run `blood check --frozen`. Installation leaves application boot and migration policy in your hands.
+
+
 ## Choose a provider
 
 | Server-owned configuration | Lifetime |
