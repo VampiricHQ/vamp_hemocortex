@@ -58,6 +58,8 @@ The [process test](server_tests.blood) builds a server, applies migrations, chec
 
 ## Contract and limits
 
+An immediate writer can wait once for admission. If the engine returns `Busy` before issuing a transaction ID, the adapter releases its lock, sleeps for 8 ms and requests admission once more. The second refusal reaches the caller. This time counts toward request latency. No callback, statement, commit, timeout or uncertain reply is retried.
+
 - Typed parameters, records, error categories and transaction handles pass through unchanged. Statements are uncached. The Postgres dialect selects placeholder syntax. Review the [SQL subset](https://github.com/maplepreneur/hemocortex/blob/main/engine/sql_engine_tests.blood) before porting schema or queries. The extension cannot open SQLite files or convert an existing database.
 - The server accepts 32 clients, one outstanding command per connection and at most 1 MiB per body. See the [transport limits](https://github.com/maplepreneur/hemocortex/blob/main/server/README.md). Embedded operations do not incur that framing limit.
 - Roll back failed transactions. A dropped write confirmation can mean the transaction committed. Reopen and reconcile by a stable application ID before retrying. Keep both the journal and its `.head` file together and never copy a live store.

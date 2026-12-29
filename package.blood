@@ -8,11 +8,11 @@ Package {
         Dep { name: "hemocortex", source: .Git {
             path: "engine",
             url: "https://github.com/maplepreneur/hemocortex.git",
-            rev: "1e578830be1b2e982eafa3c03c0da2ed677e933b"
+            rev: "e4fe600bb4f5ba5352139a03119ab190c109e952"
         }, caps: [.Fs, .Clock] },
         Dep { name: "hc_client", source: .Git {
             url: "https://github.com/maplepreneur/hemocortex.git",
-            rev: "1e578830be1b2e982eafa3c03c0da2ed677e933b",
+            rev: "e4fe600bb4f5ba5352139a03119ab190c109e952",
             path: "client"
         }, caps: [.Net, .Clock] }
     ]
