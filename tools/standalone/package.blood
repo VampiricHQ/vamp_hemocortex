@@ -1,0 +1,17 @@
+Package {
+    name: "demo_db"
+    version: "0.0.1"
+    entry: "demo_db.main"
+    caps: [.Clock, .Fs, .Net, .Stdio, .Process, .Env]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "hemocortex", source: .Git {
+            url: "https://github.com/maplepreneur/hemocortex.git",
+            rev: "1e913714fc421be1bb62457d39b937dfd7847171", path: "engine"
+        }, caps: [.Fs, .Clock] },
+        Dep { name: "hc_server", source: .Git {
+            url: "https://github.com/maplepreneur/hemocortex.git",
+            rev: "1e913714fc421be1bb62457d39b937dfd7847171", path: "server"
+        }, caps: [.Clock, .Fs, .Net, .Stdio, .Process, .Env] }
+    ]
+}

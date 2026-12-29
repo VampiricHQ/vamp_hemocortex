@@ -1,0 +1,44 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "hc_client"
+      url: "https://github.com/maplepreneur/hemocortex.git"
+      version: "0.0.1"
+      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
+      hash: "blake3:2cf72c09a8765879581c2f74cb51494fea6a6c134f4cf17d57341c2ff1267361"
+      path: "client"
+      deps: ["sql"]
+      caps: [.Clock, .Net]
+    }
+    LockedDep {
+      name: "hc_server"
+      url: "https://github.com/maplepreneur/hemocortex.git"
+      version: "0.0.1"
+      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
+      hash: "blake3:ebc97975c0a4c5dc2a1ff2a909371b9d812bcbd1f0e3f9ed078de212f1baf247"
+      path: "server"
+      deps: ["hc_client", "hemocortex", "sql"]
+      caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    }
+    LockedDep {
+      name: "hemocortex"
+      url: "https://github.com/maplepreneur/hemocortex.git"
+      version: "0.0.1"
+      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
+      hash: "blake3:8f233518570733175d23106779d76bf26981699223dcfd694ea46f7b6def4f67"
+      path: "engine"
+      deps: ["sql"]
+      caps: [.Clock, .Fs]
+    }
+    LockedDep {
+      name: "sql"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.24"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:66e201234911c1ae2f3455c628c02e4b4d70c86ef8803deec1b83829155a67a0"
+      path: "pkg/sql"
+      caps: [.Clock]
+    }
+  ]
+}

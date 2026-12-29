@@ -1,0 +1,65 @@
+namespace vamp_hemocortex
+
+test "only explicit local files and numeric loopback addresses are accepted" {
+    assert version() == "0.0.1"
+    assert !selected("development.sqlite3")
+    assert selected("tmp/demo.hcx") && !remote("tmp/demo.hcx")
+    assert target("tmp/demo.hcx")? is .Embedded("tmp/demo.hcx")
+    assert target("hc://127.0.0.1:49152")? is .Server(49152)
+    for bad in ["", ".hcx", "db.sqlite3", "db.hcx ", "x\0.hcx", "hc://0.0.0.0:22",
+        "hc://localhost:42", "hc://127.0.0.1:00", "hc://127.0.0.1:65536",
+        "hc://127.0.0.1:42/file.hcx", "hc://127.0.0.1:42?secret=example"] {
+        assert (try target(bad)) is .Err(.Usage)
+    }
+}
+
+priv fn schema() -> Vec<sql.Migration> {
+    [sql.Migration {version: 1, name: "stories", up: "
+        CREATE TABLE stories (id BIGINT PRIMARY KEY, title TEXT NOT NULL);
+        CREATE TABLE votes (story BIGINT NOT NULL REFERENCES stories(id), reader BIGINT NOT NULL,
+                            PRIMARY KEY(story,reader))" }]
+}
+
+priv fn submit() needs { sql.Db } fails { sql.Error } {
+    assert sql.Db.dialect() == .Postgres
+    assert sql.migrate(schema())? == 1
+    assert sql.migrate(schema())? == 0
+    let title = "Sol's night train; $$1"
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let id = tx.id()
+        provide { sql.InTx(id) } {
+            assert sql"INSERT INTO stories VALUES (42,$title)".exec()? == 1
+            assert sql"INSERT INTO votes VALUES (42,11)".exec()? == 1
+            let attempt = try vote_twice()
+            assert attempt is .Err(.UniqueViolation)
+        }
+    })?
+    assert (try sql"DELETE FROM stories".exec()) is .Err(.ForeignKeyViolation)
+    assert sql"SELECT title FROM stories".scalar<str>()? == title
+}
+
+priv fn verify() needs { sql.Db } fails { sql.Error } {
+    assert sql"SELECT reader FROM votes WHERE story=42".scalar<i64>()? == 11
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 1
+    assert sql.migrate(schema())? == 0
+    let drift = schema()
+    drift[0].up = "CREATE TABLE different (name TEXT)"
+    assert (try sql.migrate(drift)) is .Err(.MigrationMismatch { version: 1 })
+}
+
+test "embedded migrations, typed writes and savepoint rollback survive reopening" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("embedded.hcx")?
+        provide { Open(path) } { submit()? }
+        provide { Open(path) } { verify()? }
+    }
+}
+
+priv fn vote_twice() needs { sql.Db } fails { sql.Error } {
+    sql.savepoint(|| -> () {
+        let _ = sql"INSERT INTO votes VALUES (42,22)".exec()?
+        let _ = sql"INSERT INTO votes VALUES (42,11)".exec()?
+    })?
+}

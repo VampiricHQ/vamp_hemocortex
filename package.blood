@@ -1,0 +1,19 @@
+Package {
+    name: "vamp_hemocortex"
+    version: "0.0.1"
+    caps: [.Fs, .Net, .Clock]
+    test_caps: [.Stdio, .Env, .Fs, .Net, .Clock, .Process]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "hemocortex", source: .Git {
+            path: "engine",
+            url: "https://github.com/maplepreneur/hemocortex.git",
+            rev: "1e913714fc421be1bb62457d39b937dfd7847171"
+        }, caps: [.Fs, .Clock] },
+        Dep { name: "hc_client", source: .Git {
+            url: "https://github.com/maplepreneur/hemocortex.git",
+            rev: "1e913714fc421be1bb62457d39b937dfd7847171",
+            path: "client"
+        }, caps: [.Net, .Clock] }
+    ]
+}

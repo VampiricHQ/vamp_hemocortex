@@ -1,0 +1,108 @@
+namespace vamp_hemocortex
+
+pub enum Target {
+    Embedded(str),
+    Server(u16),
+}
+
+pub fn remote(path: str) -> bool { path.starts_with("hc://") }
+
+/// A malformed HC address must never fall back to a SQLite filename.
+pub fn selected(path: str) -> bool { path.ends_with(".hcx") || path.starts_with("hc:") }
+
+pub fn target(path: str) -> Target fails { sql.Error } {
+    if path.trim() != path || path.contains("\0") { fail .Usage }
+    if path.starts_with("hc:") {
+        let prefix = "hc://127.0.0.1:"
+        if !path.starts_with(prefix) { fail .Usage }
+        let value = path[prefix.len()..path.len()]
+        let port = std.num.parse_u16(value) ?? fail sql.Error.Usage
+        if port == 0 || "$port" != value { fail .Usage }
+        return .Server(port)
+    }
+    if !path.ends_with(".hcx") || path.contains("://") || path == ".hcx" { fail .Usage }
+    .Embedded(path.clone())
+}
+
+pub fn version() -> str { hemocortex.version() }
+
+priv linear enum Backend {
+    Local(hemocortex.Store),
+    Remote(hc_client.Connection),
+}
+
+priv fn connect(path: str) -> std.sync.Mutex<Backend>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let backend: Backend = match target(path)? {
+        .Embedded(file) => .Local(hemocortex.Store.open(file)?),
+        .Server(port) => .Remote(hc_client.Connection.open(port)?),
+    }
+    std.sync.Mutex.new(move backend)
+}
+
+priv fn disconnect(move lock: std.sync.Mutex<Backend>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match std.sync.Mutex.into_inner(move lock) {
+        .Local(store) => hemocortex.Store.close(move store),
+        .Remote(conn) => hc_client.Connection.close(move conn),
+    }
+}
+
+// Each operation borrows a linear owner. Restore that owner under the
+// mutex before propagating the result, including a failed operation.
+@inline
+priv fn access<T>(mut slot: Backend,
+    local: |hemocortex.Store| -> Result<T, sql.Error>,
+    server: |hc_client.Connection| -> Result<T, sql.Error>) -> Result<T, sql.Error> {
+    let current = move slot
+    match move current {
+        .Local(store) => {
+            defer { slot = .Local(move store) }
+            local(store)
+        },
+        .Remote(conn) => {
+            defer { slot = .Remote(move conn) }
+            server(conn)
+        },
+    }
+}
+
+/// Share an embedded provider across worker tasks. For standalone mode
+/// give each database worker its own session. Nothing is retried here.
+pub layer Open(path: str): sql.Db needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let backend: std.sync.Mutex<Backend> = connect(path)?
+    defer disconnect(move backend)
+
+    fn dialect() -> sql.Dialect { .Postgres }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64)
+        -> sql.BatchOut fails { sql.Error } {
+        let result = backend.with { mut slot => access(mut slot, |store| try store.run(tx, kind, s, params), |conn| try conn.run(tx, kind, s, params)) }
+        result?
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        let result = backend.with { mut slot => access(mut slot, |store| try store.exec_script(s), |conn| try conn.exec_script(s)) }
+        result?
+    }
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let result = backend.with { mut slot => access(mut slot, |store| try store.begin(mode), |conn| try conn.begin(mode)) }
+        result?
+    }
+
+    fn commit(tx_id: u64) fails { sql.Error } {
+        let result = backend.with { mut slot => access(mut slot, |store| try store.commit(tx_id), |conn| try conn.commit(tx_id)) }
+        result?
+    }
+
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        let result = backend.with { mut slot => access(mut slot, |store| try store.rollback(tx_id), |conn| try conn.rollback(tx_id)) }
+        result?
+    }
+
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        let result = backend.with { mut slot => access(mut slot, |store| try store.save(tx_id, op, seq), |conn| try conn.save(tx_id, op, seq)) }
+        result?
+    }
+}

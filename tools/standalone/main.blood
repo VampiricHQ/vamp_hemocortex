@@ -1,0 +1,17 @@
+namespace demo_db
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Process, std.sys.Signals } fails {sql.Error, std.sys.IoError} {
+    let args = std.os.args()
+    if args == ["--version"] {
+        std.sys.Stdio.write_out("hemocortex ${hemocortex.version()}\n")?
+        return 0
+    }
+    if args.len() != 2 || !args[0].ends_with(".hcx") {
+        std.sys.Stdio.eprintln("usage: demo_db PATH.hcx PORT")
+        return 2
+    }
+    let port = std.num.parse_u16(args[1]) ?? return 2
+    provide { hemocortex.Open(args[0]) } { hc_server.serve(port)? }
+    0
+}

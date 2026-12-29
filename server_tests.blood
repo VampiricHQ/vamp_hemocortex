@@ -1,0 +1,48 @@
+namespace vamp_hemocortex
+
+priv fn ready(mut child: std.sys.IoChild) -> u16 needs { std.sys.Clock } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.io(.TimedOut, "server readiness") }
+        let n = child.read_stdout_within(mut data, deadline - now)?
+        if n == 0 || data.len() > 512 { fail std.sys.io(.Invalid, "server readiness") }
+        if data.byte(data.len() - 1) == 10 { break }
+    }
+    let line = data.to_str() ?? fail std.sys.io(.Invalid, "server greeting")
+    let parts = std.text.split(line.trim(), " ")
+    if parts.len() != 4 || parts[0] != "READY" || parts[2] != vamp_hemocortex.version() || parts[3] != "${child.pid()}" {
+        fail std.sys.io(.Invalid, "server identity")
+    }
+    let endpoint = std.text.split(parts[1], ":")
+    if endpoint.len() != 2 || endpoint[0] != "127.0.0.1" { fail std.sys.io(.Invalid, "listener") }
+    std.num.parse_u16(endpoint[1]) ?? fail std.sys.io(.Invalid, "port")
+}
+
+
+test "extension performs migrations over TCP and reopens the same journal embedded" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.SystemProcess } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let exe = dir.join("demo_db")?
+        let build = std.sys.command("blood")
+        build.args = ["build", "demo_db.main", "--frozen", "--slot", "adapter-server", "-o", exe.clone()]
+        build.timeout_ns = 180_000_000_000
+        let result = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        let path = dir.join("shared.hcx")?
+        let cmd = std.sys.command(exe)
+        cmd.args = [path.clone(), "0"]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer child.abort()
+        let port = ready(mut child)?
+        let url = "hc://127.0.0.1:$port"
+        provide { Open(url) } { submit()? }
+        provide { Open(url) } { verify()? }
+        std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+        assert child.wait_within(3_000_000_000)? == .Some(.Code(0))
+        provide { Open(path) } { verify()? }
+    }
+}
