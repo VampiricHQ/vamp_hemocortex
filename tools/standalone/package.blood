@@ -7,11 +7,11 @@ Package {
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "hemocortex", source: .Git {
             url: "https://github.com/VampiricHQ/hemocortex.git",
-            rev: "a993be2c5b4285a44b0d15cbc3bcae486d74be88", path: "engine"
+            rev: "57d2f07c2cd5c5a3f2ccc3b18e2c1541ab379c1b", path: "engine"
         }, caps: [.Fs, .Clock] },
         Dep { name: "hc_server", source: .Git {
             url: "https://github.com/VampiricHQ/hemocortex.git",
-            rev: "a993be2c5b4285a44b0d15cbc3bcae486d74be88", path: "server"
+            rev: "57d2f07c2cd5c5a3f2ccc3b18e2c1541ab379c1b", path: "server"
         }, caps: [.Clock, .Fs, .Net, .Stdio, .Process, .Env] }
     ]
 }
