@@ -6,7 +6,7 @@ An opt-in [Vampiric Web](https://github.com/VampiricHQ/web) database extension f
 
 The experimental [v0.0.1 adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/v0.0.1) pins both transports to [Hemocortex 860d7cd](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). The [application comparison](https://github.com/VampiricHQ/hemocortex/tree/19c2e35ec08f5a5d766d01972a8395913bea327d/bench/journeys) used the same adapter revision.
 
-The development branch uses [Hemocortex e68344c](https://github.com/VampiricHQ/hemocortex/tree/e68344cb275d5faeff741c2b19ef74a5cbe32e75/bench/commits/append) for the embedded engine, client and standalone process. It includes incremental index and foreign key maintenance for bulk appends. Its writer admission policy also differs from the tagged preview.
+The development branch pins the embedded engine, client and standalone process to [Hemocortex 17437ae](https://github.com/VampiricHQ/hemocortex/tree/17437aef3e80d4a6dae3296966b1d8513d4c45b0). Readers at the same committed version share a snapshot until the last reader releases it. This build also includes [incremental index and foreign key maintenance](https://github.com/VampiricHQ/hemocortex/tree/17437aef3e80d4a6dae3296966b1d8513d4c45b0/bench/commits/append) and the updated writer admission policy. The tagged preview remains unchanged.
 
 A generated Vampiric app already depends on `sql`. Before adding this package, put these entries in the existing `grants` list in `workspace.blood` for the two transitive dependencies.
 
