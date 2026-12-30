@@ -6,7 +6,7 @@ An opt-in [Vampiric Web](https://github.com/VampiricHQ/web) database extension f
 
 The experimental [v0.0.1 adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/v0.0.1) pins both transports to [Hemocortex 860d7cd](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). The [application comparison](https://github.com/VampiricHQ/hemocortex/tree/19c2e35ec08f5a5d766d01972a8395913bea327d/bench/journeys) used the same adapter revision.
 
-The development branch pins the embedded engine, client and standalone process to [Hemocortex 17437ae](https://github.com/VampiricHQ/hemocortex/tree/17437aef3e80d4a6dae3296966b1d8513d4c45b0). Readers at the same committed version share a snapshot until the last reader releases it. This build also includes [incremental index and foreign key maintenance](https://github.com/VampiricHQ/hemocortex/tree/17437aef3e80d4a6dae3296966b1d8513d4c45b0/bench/commits/append) and the updated writer admission policy. The tagged preview remains unchanged.
+The development branch pins the library, client and standalone process to [Hemocortex 7ccfb44](https://github.com/VampiricHQ/hemocortex/tree/7ccfb44930301f1f5a12ae958d774cfc13458770). Readers at the same version share a snapshot. Immediate writers normally copy only the tables they change. The tagged preview remains unchanged.
 
 A generated Vampiric app already depends on `sql`. Before adding this package, put these entries in the existing `grants` list in `workspace.blood` for the two transitive dependencies.
 
@@ -86,6 +86,8 @@ All three modes enforce a 1 MiB encoded body, at most 1,024 parameters or result
 Keep a transaction on its owning task and connection. Use `.ReadOnly` when beginning read transactions and `sql.ReadOnly` to restrict an entire provider scope. A stale or foreign transaction handle fails with `.Transaction`. Use one migrator before starting workers. The server permits 32 clients with one request outstanding per connection.
 
 ## Writer admission
+
+In a bundled server call `hc_server.serve_file(path, port)?` with a local journal path. The listener has to keep processing commands from the current writer to release its lock. Wrapping that loop in the application's retrying adapter would stall all sessions. Only the client or embedded application should wait for writer admission.
 
 The development adapter tries `begin(.Immediate)` immediately. Only a definitive `.Busy` before a transaction handle exists permits another attempt. It releases the adapter lock before each wait of 8, 16, 32 and 64 ms. The fifth refusal returns `.Busy` without entering the transaction body. The requested waits total at most 120 ms per call. Scheduling, transport and database work can add time. The entire call counts toward request latency. The v0.0.1 tag waits once for 8 ms.
 

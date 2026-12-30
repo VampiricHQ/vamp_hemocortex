@@ -12,6 +12,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
         return 2
     }
     let port = std.num.parse_u16(args[1]) ?? return 2
-    provide { hemocortex.Open(args[0]) } { hc_server.serve(port)? }
+    hc_server.serve_file(args[0], port)?
     0
 }
