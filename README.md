@@ -4,20 +4,23 @@ An opt-in [Vampiric Web](https://github.com/maplepreneur/vampiric-web) database 
 
 ## Add to an existing project
 
-Pick a tested 40-character commit of this repository. From the application root, set `REV` to that commit and run the following.
+The experimental [v0.0.1 adapter](https://github.com/maplepreneur/vamp_hemocortex/tree/v0.0.1) pins both transports to [Hemocortex 860d7cd](https://github.com/maplepreneur/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). The [application comparison](https://github.com/maplepreneur/hemocortex/tree/19c2e35ec08f5a5d766d01972a8395913bea327d/bench/journeys) used the same adapter revision.
 
-```sh
-blood pkg add "github:maplepreneur/vamp_hemocortex@${REV}" --caps Clock,Fs,Net
-```
-
-A generated Vampiric app already depends on `sql`. If the engine and client are transitive dependencies, add these entries to the existing `grants` list in `workspace.blood`.
+A generated Vampiric app already depends on `sql`. Before adding this package, put these entries in the existing `grants` list in `workspace.blood` for the two transitive dependencies.
 
 ```blood
 Grant { via: ["vamp_hemocortex", "hemocortex"], caps: [.Clock, .Fs] },
 Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] },
 ```
 
-Omit a grant for any package already declared as a direct workspace dependency. Run `blood pkg lock`, review the lock and run `blood check --frozen`. Installation leaves application boot and migration policy in your hands.
+Omit a grant for any package already declared as a direct workspace dependency. Run from the app root.
+
+```sh
+blood pkg add github:maplepreneur/vamp_hemocortex@v0.0.1 --caps Clock,Fs,Net
+blood check --frozen
+```
+
+Check that `package.lock` resolves the adapter to `80f44d0c6e953e8eaf6f032cc5328f6141d9adb7`. The package leaves application boot and migration policy in your hands.
 
 
 ## Choose a provider
