@@ -1,10 +1,10 @@
 # vamp_hemocortex
 
-An opt-in [Vampiric Web](https://github.com/maplepreneur/vampiric-web) database extension for Blood 0.0.24. One `sql.Db` interface supports an embedded [Hemocortex](https://github.com/maplepreneur/hemocortex) journal, an embedded page store and a standalone server on IPv4 loopback. Each runs the Blood engine directly. The package is experimental. Keep the current Vampiric default and use fresh data directories.
+An opt-in [Vampiric Web](https://github.com/VampiricHQ/web) database extension for Blood 0.0.24. One `sql.Db` interface supports an embedded [Hemocortex](https://github.com/VampiricHQ/hemocortex) journal, an embedded page store and a standalone server on IPv4 loopback. Each runs the Blood engine directly. The package is experimental. Keep the current Vampiric default and use fresh data directories.
 
 ## Add to an existing project
 
-The experimental [v0.0.1 adapter](https://github.com/maplepreneur/vamp_hemocortex/tree/v0.0.1) pins both transports to [Hemocortex 860d7cd](https://github.com/maplepreneur/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). The [application comparison](https://github.com/maplepreneur/hemocortex/tree/19c2e35ec08f5a5d766d01972a8395913bea327d/bench/journeys) used the same adapter revision.
+The experimental [v0.0.1 adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/v0.0.1) pins both transports to [Hemocortex 860d7cd](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). The [application comparison](https://github.com/VampiricHQ/hemocortex/tree/19c2e35ec08f5a5d766d01972a8395913bea327d/bench/journeys) used the same adapter revision.
 
 A generated Vampiric app already depends on `sql`. Before adding this package, put these entries in the existing `grants` list in `workspace.blood` for the two transitive dependencies.
 
@@ -16,7 +16,7 @@ Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] },
 Omit a grant for any package already declared as a direct workspace dependency. Run from the app root.
 
 ```sh
-blood pkg add github:maplepreneur/vamp_hemocortex@v0.0.1 --caps Clock,Fs,Net
+blood pkg add github:VampiricHQ/vamp_hemocortex@v0.0.1 --caps Clock,Fs,Net
 blood check --frozen
 ```
 
@@ -44,7 +44,7 @@ priv fn story_count(path: str) -> i64
 }
 ```
 
-The package grants filesystem, network and clock access. Its [manifest](package.blood) pins the engine and client to a single commit. Consumers need the Blood `sql` package. See the [Nightwire](https://github.com/maplepreneur/nightwire), [Coven](https://github.com/maplepreneur/coven) and [Fangmates](https://github.com/maplepreneur/fangmates) apps for complete wiring.
+The package grants filesystem, network and clock access. Its [manifest](package.blood) pins the engine and client to a single commit. Consumers need the Blood `sql` package. See the [Nightwire](https://github.com/VampiricHQ/nightwire), [Coven](https://github.com/VampiricHQ/coven) and [Fangmates](https://github.com/VampiricHQ/fangmates) apps for complete wiring.
 
 ## Check the extension
 
@@ -64,7 +64,7 @@ The [process test](server_tests.blood) builds a server, checks two independent c
 
 ### Verify 0.0.1 compatibility
 
-The [v0.0.1 tag](https://github.com/maplepreneur/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7) fixes the adapter at `80f44d0`. The embedded library, client and bundled `demo_db` use engine revision `860d7cd`. The separate [release server `387212a`](https://github.com/maplepreneur/hemocortex/tree/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69) accepts the same protocol v1 client. To try it, stop the bundled server, run `hc_server tmp/release.hcx 4949` on a fresh journal and connect to `hc://127.0.0.1:4949` after `READY`.
+The [v0.0.1 tag](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7) fixes the adapter at `80f44d0`. The embedded library, client and bundled `demo_db` use engine revision `860d7cd`. The separate [release server `387212a`](https://github.com/VampiricHQ/hemocortex/tree/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69) accepts the same protocol v1 client. To try it, stop the bundled server, run `hc_server tmp/release.hcx 4949` on a fresh journal and connect to `hc://127.0.0.1:4949` after `READY`.
 
 This README includes later documentation-only changes. From a fresh clone, run the TCP, migration and rollback checks against the tagged dependencies.
 
@@ -75,7 +75,7 @@ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --frozen server_tests.blood 
 
 ## Contract and limits
 
-The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/maplepreneur/hemocortex/blob/860d7cdb43cec4db24e9a4a384fb1182da647bab/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
+The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/VampiricHQ/hemocortex/blob/860d7cdb43cec4db24e9a4a384fb1182da647bab/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
 
 Statements are uncached regardless of statement ID. Parameters and results use `sql.Val` for null, Boolean, signed 64-bit integer, finite real, UTF-8 and bytes. Row column order and affected counts are preserved. Duplicate keys return `.UniqueViolation` and missing references return `.ForeignKeyViolation`. The default `run_batch` executes calls in order. Use an explicit transaction when they must commit together.
 

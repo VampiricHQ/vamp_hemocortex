@@ -2,7 +2,7 @@ Lock {
   deps: [
     LockedDep {
       name: "hc_client"
-      url: "https://github.com/maplepreneur/hemocortex.git"
+      url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
       commit: "860d7cdb43cec4db24e9a4a384fb1182da647bab"
       hash: "blake3:4028ed0d22456fbe714cfd60d333da929b97e3ba5d0803faeaa2c23dd310ed95"
@@ -12,7 +12,7 @@ Lock {
     }
     LockedDep {
       name: "hc_server"
-      url: "https://github.com/maplepreneur/hemocortex.git"
+      url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
       commit: "860d7cdb43cec4db24e9a4a384fb1182da647bab"
       hash: "blake3:40eda5476a243122ebc3fd10fb5ef114273b6c35d6a54584424d7b723576238c"
@@ -22,7 +22,7 @@ Lock {
     }
     LockedDep {
       name: "hemocortex"
-      url: "https://github.com/maplepreneur/hemocortex.git"
+      url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
       commit: "860d7cdb43cec4db24e9a4a384fb1182da647bab"
       hash: "blake3:a36be5d2ad109bb6503cced7aeff8a298cb5e2f5fe43a5e1554a93b6af2dbb2e"
