@@ -2,10 +2,19 @@ namespace vamp_hemocortex
 
 test "only explicit local files and numeric loopback addresses are accepted" {
     assert version() == "0.0.1"
+    assert provider() == "hemocortex"
     assert !selected("development.sqlite3")
     assert selected("tmp/demo.hcx") && !remote("tmp/demo.hcx")
     assert target("tmp/demo.hcx")? is .Embedded("tmp/demo.hcx")
     assert target("hc://127.0.0.1:49152")? is .Server(49152)
+    assert selected("hc:pages:77:tmp/garden") && !remote("hc:pages:77:tmp/garden")
+    assert target("hc:pages:77:tmp/garden")? is .Pages { directory: "tmp/garden", identity: 77 }
+    for bad in ["hc:pages", "hc:pages::tmp", "hc:pages:0:tmp", "hc:pages:01:tmp", "hc:pages:-1:tmp",
+        "hc:pages:18446744073709551616:tmp", "hc:pages:1:", "hc:pages:1: tmp", "hc:pages:1:tmp/",
+        "hc:pages:1://host", "hc:pages:1:db?name=test", "hc:pages:1:db#x", "hc:pages:1:db:extra",
+        "hc:bad", "hc:pages:1:.", "hc:pages:1:..", "hc://127.0.0.1:0001"] {
+        assert selected(bad) && (try target(bad)) is .Err(.Usage)
+    }
     for bad in ["", ".hcx", "db.sqlite3", "db.hcx ", "x\0.hcx", "hc://0.0.0.0:22",
         "hc://localhost:42", "hc://127.0.0.1:00", "hc://127.0.0.1:65536",
         "hc://127.0.0.1:42/file.hcx", "hc://127.0.0.1:42?secret=example"] {
@@ -89,4 +98,180 @@ priv fn vote_twice() needs { sql.Db } fails { sql.Error } {
         let _ = sql"INSERT INTO votes VALUES (42,22)".exec()?
         let _ = sql"INSERT INTO votes VALUES (42,11)".exec()?
     })?
+}
+
+// Exercise the same SQL values and error contract on a fresh embedded
+// journal, the page-backed provider and the standalone loopback provider.
+priv fn typed_trace() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE messages (id BIGINT PRIMARY KEY, body TEXT UNIQUE, live BOOLEAN, tag TEXT, payload BYTEA);
+        CREATE TABLE reactions (id INTEGER PRIMARY KEY, message BIGINT REFERENCES messages(id))")?
+    let key = 9_007_199_254_740_993i64
+    let body = "Ren's train · Montréal 雪; $$1"
+    let insert = "INSERT INTO messages VALUES ($$1, $$2, $$3, $$4, $$5)"
+    let args: Vec<sql.Val> = [.Int(key), .Text(body.clone()), .Bool(true), .Null, .Bytes([0, 255, 42])]
+    let output = sql.Db.run(.Auto, .Returning, "$insert RETURNING tag, payload, body, live, id", args, 91)?
+    let .Rows { rows } = output else { fail sql.Error.Decode }
+    let expected: Vec<sql.Val> = [.Null, .Bytes([0, 255, 42]), .Text(body.clone()), .Bool(true), .Int(key)]
+    assert rows.columns == ["tag", "payload", "body", "live", "id"]
+    assert rows.items.len() == 1 && rows.items[0].vals == expected
+    let extension = sql.Val.Ext { dialect: .Postgres, tag: 25, binary: false, bytes: [65] }
+    assert (try sql.Db.run(.Auto, .Exec, "UPDATE messages SET tag=$$1", [extension], 0)) is .Err(.Usage)
+    assert (try sql.Db.run(.Auto, .Exec, insert, args, 91)) is .Err(.UniqueViolation)
+    assert (try sql"INSERT INTO reactions VALUES (7, 111)".exec()) is .Err(.ForeignKeyViolation)
+    assert sql"INSERT INTO reactions VALUES (7, $key)".exec()? == 1
+    let tx = sql.Db.begin(.Immediate)?
+    let tag = "L'été d'Ana"
+    let changed = sql.Db.run(.In(tx), .Returning, "UPDATE messages SET tag=$$1, live=FALSE WHERE id=$$2 RETURNING live, tag",
+        [.Text(tag.clone()), .Int(key)], 91)?
+    let .Rows { rows: updated } = changed else { fail sql.Error.Decode }
+    let vals: Vec<sql.Val> = [.Bool(false), .Text(tag.clone())]
+    assert updated.columns == ["live", "tag"] && updated.items[0].vals == vals
+    sql.Db.commit(tx)?
+    assert sql"SELECT tag FROM messages WHERE id=$key".scalar<str>()? == tag
+    assert sql"SELECT body FROM messages WHERE id=$key".scalar<str>()? == body
+    assert (try sql.Db.commit(tx)) is .Err(.Transaction)
+    let read = sql.Db.begin(.ReadOnly)?
+    assert (try sql.Db.run_savepoint(read, .Save, 0)) is .Err(.Usage)
+    assert (try sql.Db.run(.In(read), .Exec, "DELETE FROM reactions", [], 0)) is .Err(.Usage)
+    assert (try sql.Db.run(.In(read), .Returning, "DELETE FROM reactions RETURNING id", [], 0)) is .Err(.Usage)
+    sql.Db.rollback(read)?
+    assert (try sql.Db.run(.In(read), .Query, "SELECT id FROM reactions", [], 0)) is .Err(.Transaction)
+    assert sql"SELECT COUNT(*) FROM reactions".scalar<i64>()? == 1
+    provide { sql.ReadOnly } {
+        assert (try sql.Db.begin(.Immediate)) is .Err(.Usage)
+        assert (try sql.exec_script("DELETE FROM reactions")) is .Err(.Usage)
+        assert (try sql"DELETE FROM reactions".exec()) is .Err(.Usage)
+        assert sql"SELECT COUNT(*) FROM reactions".scalar<i64>()? == 1
+    }
+}
+
+priv fn wire_limits() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE bounded (id INTEGER PRIMARY KEY, body TEXT)")?
+    let columns = std.text.repeat("body,", 128)
+    let big = std.text.repeat("x", 8192)
+    let returning = "INSERT INTO bounded VALUES (90,$$1) RETURNING ${columns}id"
+    let many = Vec.filled<sql.Val>(1025, .Null)
+    assert (try sql.Db.run(.Auto, .Query, "SELECT 1", many, 0)) is .Err(.Usage)
+    let oversized = std.text.repeat("s", hc_client.wire.MAX_BODY)
+    let args: Vec<sql.Val> = [.Text(oversized)]
+    assert (try sql.Db.run(.Auto, .Exec, "INSERT INTO bounded VALUES (2, $$1)", args, 0)) is .Err(.Usage)
+    let statement = "INSERT INTO bounded VALUES (3, $$1) RETURNING id"
+    let near_limit = std.text.repeat("x", hc_client.wire.MAX_BODY - 19 - statement.len() - 5)
+    assert (try sql.Db.run(.Auto, .Returning, statement, [.Text(near_limit)], 0)) is .Err(.Usage)
+    assert (try sql.Db.run(.Auto, .Returning, returning, [.Text(big.clone())], 0)) is .Err(.Usage)
+    assert sql"SELECT COUNT(*) FROM bounded".scalar<i64>()? == 0
+    let tx = sql.Db.begin(.Immediate)?
+    let _ = sql.Db.run(.In(tx), .Exec, "INSERT INTO bounded VALUES (1,$$1)", [.Text(big.clone())], 0)?
+    sql.Db.run_savepoint(tx, .Save, std.u64.MAX)?
+    assert (try sql.Db.run(.In(tx), .Returning, returning, [.Text(big)], 0)) is .Err(.Usage)
+    // Releasing the caller's earlier mark must not undo the successful insert.
+    sql.Db.run_savepoint(tx, .Release, std.u64.MAX)?
+    sql.Db.commit(tx)?
+    assert sql"SELECT COUNT(*) FROM bounded".scalar<i64>()? == 1
+    assert sql"SELECT id FROM bounded".scalar<i64>()? == 1
+    assert (try sql.Db.run(.Auto, .Query, "SELECT ${columns}id FROM bounded", [], 0)) is .Err(.Usage)
+}
+
+priv fn open_only(path: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    provide { Open(path) } { let _ = sql.Db.dialect() }
+}
+
+test "V01 embedded journal preserves wire bounds, returning effects and typed values" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        provide { Open(dir.join("values.hcx")?) } { typed_trace()?; wire_limits()? }
+    }
+}
+
+test "V01 page targets require explicit creation and the original identity across reopen" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let location = dir.join("pages")?
+        let path = "hc:pages:74:$location"
+        assert (try open_only(path)) is .Err
+        assert !std.sys.Fs.exists(location)?
+        create_pages(path)?
+        assert (try create_pages(path)) is .Err
+        assert (try open_only("hc:pages:75:$location")) is .Err
+        provide { Open(path) } {
+            assert (try open_only(path)) is .Err(.Busy)
+            submit()?
+            typed_trace()?
+            wire_limits()?
+        }
+        provide { Open(path) } {
+            verify()?
+            assert sql"SELECT id FROM bounded".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 1
+        }
+    }
+}
+
+// The underlying store really commits. Only its successful reply disappears,
+// ensuring the SQL helper cannot rerun a write that already took effect.
+priv layer LostReply: sql.Db needs { sql.Db } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64)
+        -> sql.BatchOut fails { sql.Error } {
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn rollback(id: u64) fails { sql.Error } { sql.Db.rollback(id)? }
+    fn commit(id: u64) fails { sql.Error } { sql.Db.commit(id)?; fail .Timeout }
+}
+
+priv fn lost_confirmation() needs { sql.Db, Diagnostics, std.r#test.Asserts } {
+    let calls = std.sync.Atomic.new<u64>(0)
+    let identity = std.sync.Atomic.new<u64>(0)
+    assert Diagnostics.receipt() is .None
+    let result = try sql.tx_retry(3, |mut tx: sql.Tx| -> Result<i64, sql.Error> {
+        let _ = calls.fetch_add(1, .SeqCst)
+        identity.store(tx.id(), .SeqCst)
+        match try sql.Db.run(.In(tx.id()), .Exec, "INSERT INTO requests VALUES ($$1)", [.Int(901)], 0) {
+            .Ok(_) => .Ok(901),
+            .Err(reason) => .Err(reason)
+        }
+    })
+    assert result is .Err(.Connection)
+    assert calls.load(.SeqCst) == 1
+    assert Diagnostics.receipt() == .Some(.Unknown { operation_id: 901, tx_id: identity.load(.SeqCst) })
+    assert (try sql.Db.begin(.Immediate)) is .Err(.Connection)
+    assert (try sql.Db.commit(identity.load(.SeqCst))) is .Err(.Connection)
+    assert (try sql.exec_script("DELETE FROM requests")) is .Err(.Connection)
+    assert Diagnostics.receipt() == .Some(.Unknown { operation_id: 901, tx_id: identity.load(.SeqCst) })
+}
+
+test "V01 SQL retry never replays a durable commit with a lost reply" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("lost.hcx")?
+        provide { Open(path) } {
+            sql.exec_script("CREATE TABLE requests (operation BIGINT PRIMARY KEY)")?
+            provide { LostReply, Observe(901) } { lost_confirmation() }
+        }
+        provide { Open(path), Observe(902) } {
+            assert sql"SELECT COUNT(*) FROM requests WHERE operation=901".scalar<i64>()? == 1
+            let id = sql.Db.begin(.Immediate)?
+            let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO requests VALUES (902)", [], 0)?
+            sql.Db.commit(id)?
+            assert Diagnostics.receipt() == .Some(.Committed { operation_id: 902, tx_id: id })
+        }
+    }
+}
+
+test "V01 commit errors preserve known rejections and keep uncertain outcomes non-retryable" {
+    let lost: Vec<sql.Error> = [.Connection, .Timeout, .Decode, .Internal]
+    for reason in lost {
+        assert (try confirmed(.Err(reason))) is .Err(.Connection)
+        assert outcome(42, 8, .Err(reason)) == (.Unknown { operation_id: 42, tx_id: 8 })
+    }
+    let rejected: Vec<sql.Error> = [.Busy, .Transaction, .Usage, .UniqueViolation, .ForeignKeyViolation, .Constraint]
+    for reason in rejected {
+        assert (try confirmed(.Err(reason))) == .Err(reason)
+        assert outcome(42, 8, .Err(reason)) == (.Rejected { operation_id: 42, tx_id: 8, reason })
+    }
 }

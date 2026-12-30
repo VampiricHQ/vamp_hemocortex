@@ -2,8 +2,11 @@ namespace vamp_hemocortex
 
 pub enum Target {
     Embedded(str),
+    Pages { directory: str, identity: u64 },
     Server(u16),
 }
+
+pub fn provider() -> str { "hemocortex" }
 
 pub fn remote(path: str) -> bool { path.starts_with("hc://") }
 
@@ -11,7 +14,16 @@ pub fn remote(path: str) -> bool { path.starts_with("hc://") }
 pub fn selected(path: str) -> bool { path.ends_with(".hcx") || path.starts_with("hc:") }
 
 pub fn target(path: str) -> Target fails { sql.Error } {
-    if path.trim() != path || path.contains("\0") { fail .Usage }
+    if path.trim() != path || path.contains("\0") || path.contains("\n") || path.contains("\r") ||
+       path.contains("?") || path.contains("#") { fail .Usage }
+    if path.starts_with("hc:pages:") {
+        let parts = std.text.split(path, ":")
+        if parts.len() != 4 || parts[3].is_empty() || parts[3].trim() != parts[3] ||
+            parts[3].ends_with("/") || parts[3].starts_with("//") || parts[3] == "." || parts[3] == ".." { fail .Usage }
+        let identity = std.num.parse_u64(parts[2]) ?? fail sql.Error.Usage
+        if identity == 0 || "$identity" != parts[2] { fail .Usage }
+        return .Pages { directory: parts[3].clone(), identity }
+    }
     if path.starts_with("hc:") {
         let prefix = "hc://127.0.0.1:"
         if !path.starts_with(prefix) { fail .Usage }
@@ -26,16 +38,29 @@ pub fn target(path: str) -> Target fails { sql.Error } {
 
 pub fn version() -> str { hemocortex.version() }
 
+/// Reserve a new page directory explicitly. Normal startup only opens an
+/// existing store, so a misspelled path cannot replace missing data.
+pub fn create_pages(path: str) needs { std.sys.Fs } fails { sql.Error } {
+    let .Pages { directory, identity } = target(path)? else { fail sql.Error.Usage }
+    let db = hemocortex.PageDatabase.open(directory, identity, true)?
+    hemocortex.PageDatabase.close(move db)
+}
+
 priv linear enum Backend {
     Local(hemocortex.Store),
-    Remote(hc_client.Connection),
+    Pages(hemocortex.PageDatabase),
+    Remote { conn: hc_client.Connection, owner: Option<u64> },
 }
+
+@derive(Copy, Eq)
+priv enum Step { Use, Begin, End }
 
 priv fn connect(path: str) -> std.sync.Mutex<Backend>
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
     let backend: Backend = match target(path)? {
         .Embedded(file) => .Local(hemocortex.Store.open(file)?),
-        .Server(port) => .Remote(hc_client.Connection.open(port)?),
+        .Pages { directory, identity } => .Pages(hemocortex.PageDatabase.open(directory, identity)?),
+        .Server(port) => .Remote { conn: hc_client.Connection.open(port)?, owner: .None },
     }
     std.sync.Mutex.new(move backend)
 }
@@ -44,15 +69,17 @@ priv fn disconnect(move lock: std.sync.Mutex<Backend>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     match std.sync.Mutex.into_inner(move lock) {
         .Local(store) => hemocortex.Store.close(move store),
-        .Remote(conn) => hc_client.Connection.close(move conn),
+        .Pages(db) => hemocortex.PageDatabase.close(move db),
+        .Remote { conn, .. } => hc_client.Connection.close(move conn),
     }
 }
 
 // Each operation borrows a linear owner. Restore that owner under the
 // mutex before propagating the result, including a failed operation.
 @inline
-priv fn access<T>(mut slot: Backend,
+priv fn access<T>(mut slot: Backend, step: Step,
     local: |hemocortex.Store| -> Result<T, sql.Error>,
+    pages: |hemocortex.PageDatabase| -> Result<T, sql.Error>,
     server: |hc_client.Connection| -> Result<T, sql.Error>) -> Result<T, sql.Error> {
     let current = move slot
     match move current {
@@ -60,9 +87,20 @@ priv fn access<T>(mut slot: Backend,
             defer { slot = .Local(move store) }
             local(store)
         },
-        .Remote(conn) => {
-            defer { slot = .Remote(move conn) }
-            server(conn)
+        .Pages(db) => {
+            defer { slot = .Pages(move db) }
+            pages(db)
+        },
+        .Remote { conn, owner } => {
+            let held = owner
+            defer { slot = .Remote { conn: move conn, owner: held } }
+            if held is .Some(job) && job != std.tasks.job_id() { return .Err(.Transaction) }
+            let answer = server(conn)
+            if answer is .Ok(_) {
+                if step == .Begin { held = .Some(std.tasks.job_id()) }
+                if step == .End { held = .None }
+            }
+            move answer
         },
     }
 }
@@ -78,39 +116,49 @@ pub layer Open(path: str): sql.Db needs { std.sys.Fs, std.sys.Net, std.sys.Poll,
 
     fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64)
         -> sql.BatchOut fails { sql.Error } {
-        let result = backend.with { mut slot => access(mut slot, |store| try store.run(tx, kind, s, params), |conn| try conn.run(tx, kind, s, params)) }
+        let result = backend.with { mut slot => access(mut slot, .Use,
+            |store| try bounded_run(store, tx, kind, s, params),
+            |pages| try pages.run(tx, kind, s, params), |conn| try remote_run(conn, tx, kind, s, params)) }
         result?
     }
 
     fn exec_script(s: str) fails { sql.Error } {
-        let result = backend.with { mut slot => access(mut slot, |store| try store.exec_script(s), |conn| try conn.exec_script(s)) }
+        if s.len() > hc_client.wire.MAX_BODY - 13 { fail .Usage }
+        let result = backend.with { mut slot => access(mut slot, .Use, |store| try store.exec_script(s),
+            |pages| try pages.exec_script(s), |conn| try conn.exec_script(s)) }
         result?
     }
 
     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
-        let result = backend.with { mut slot => access(mut slot, |store| try store.begin(mode), |conn| try conn.begin(mode)) }
+        let result = backend.with { mut slot => access(mut slot, .Begin, |store| try store.begin(mode),
+            |pages| try pages.begin(mode), |conn| try conn.begin(mode)) }
         if mode == .Immediate && result is .Err(.Busy) {
             // Let the existing writer run outside the adapter lock. This
             // is a definitive refusal before a transaction ID was issued.
             std.sys.Clock.sleep(std.time.millis(8))
-            let again = backend.with { mut slot => access(mut slot, |store| try store.begin(mode), |conn| try conn.begin(mode)) }
+            let again = backend.with { mut slot => access(mut slot, .Begin, |store| try store.begin(mode),
+                |pages| try pages.begin(mode), |conn| try conn.begin(mode)) }
             return again?
         }
         result?
     }
 
     fn commit(tx_id: u64) fails { sql.Error } {
-        let result = backend.with { mut slot => access(mut slot, |store| try store.commit(tx_id), |conn| try conn.commit(tx_id)) }
-        result?
+        let result = backend.with { mut slot => access(mut slot, .End, |store| try store.commit(tx_id),
+            |pages| try pages.commit(tx_id), |conn| try conn.commit(tx_id)) }
+        confirmed(result)?
     }
 
     fn rollback(tx_id: u64) fails { sql.Error } {
-        let result = backend.with { mut slot => access(mut slot, |store| try store.rollback(tx_id), |conn| try conn.rollback(tx_id)) }
+        let result = backend.with { mut slot => access(mut slot, .End, |store| try store.rollback(tx_id),
+            |pages| try pages.rollback(tx_id), |conn| try conn.rollback(tx_id)) }
         result?
     }
 
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
-        let result = backend.with { mut slot => access(mut slot, |store| try store.save(tx_id, op, seq), |conn| try conn.save(tx_id, op, seq)) }
+        if seq == 0 { fail .Usage }
+        let result = backend.with { mut slot => access(mut slot, .Use, |store| try store.save(tx_id, op, seq),
+            |pages| try pages.save(tx_id, op, seq), |conn| try conn.save(tx_id, op, seq)) }
         result?
     }
 }

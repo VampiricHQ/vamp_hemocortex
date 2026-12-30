@@ -21,7 +21,8 @@ priv fn ready(mut child: std.sys.IoChild) -> u16 needs { std.sys.Clock } fails {
 }
 
 
-test "extension performs migrations over TCP and reopens the same journal embedded" {
+@timeout(ms: 240_000)
+test "V01 extension preserves types and limits over TCP and reopens the same journal embedded" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.SystemProcess } {
         let dir = std.r#test.TempDir.new()?
@@ -39,10 +40,39 @@ test "extension performs migrations over TCP and reopens the same journal embedd
         defer child.abort()
         let port = ready(mut child)?
         let url = "hc://127.0.0.1:$port"
-        provide { Open(url) } { submit()? }
-        provide { Open(url) } { verify()? }
-        std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
-        assert child.wait_within(3_000_000_000)? == .Some(.Code(0))
-        provide { Open(path) } { verify()? }
+        provide { Open(url) } { submit()?; typed_trace()?; wire_limits()? }
+        provide { Open(url) } {
+            verify()?
+            let first = sql.Db.begin(.Deferred)?
+            provide { Open(url) } {
+                assert (try sql.Db.run(.In(first), .Query, "SELECT id FROM stories", [], 0)) is .Err(.Transaction)
+                assert (try sql.Db.commit(first)) is .Err(.Transaction)
+                assert (try sql.Db.rollback(first)) is .Err(.Transaction)
+            }
+            sql.Db.rollback(first)?
+        }
+        provide { Open(url), Observe(87) } {
+            let stale = sql.Db.begin(.Deferred)?
+            let _ = sql.Db.run(.In(stale), .Exec, "UPDATE stories SET title='stale' WHERE id=42", [], 0)?
+            provide { Open(url) } {
+                assert sql"UPDATE stories SET title='winner' WHERE id=42".exec()? == 1
+            }
+            assert (try sql.Db.commit(stale)) is .Err(.Busy)
+            assert Diagnostics.receipt() == .Some(.Rejected { operation_id: 87, tx_id: stale, reason: .Busy })
+            sql.Db.rollback(stale)?
+            assert sql"SELECT title FROM stories WHERE id=42".scalar<str>()? == "winner"
+        }
+        provide { Open(url), Observe(88) } {
+            let tx = sql.Db.begin(.Immediate)?
+            let _ = sql.Db.run(.In(tx), .Exec, "INSERT INTO votes VALUES (42,33)", [], 0)?
+            std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+            assert child.wait_within(3_000_000_000)? == .Some(.Code(0))
+            assert (try sql.Db.commit(tx)) is .Err(.Connection)
+            assert Diagnostics.receipt() == .Some(.Unknown { operation_id: 88, tx_id: tx })
+        }
+        provide { Open(path) } {
+            verify()?
+            assert sql"SELECT id FROM bounded".scalar<i64>()? == 1
+        }
     }
 }

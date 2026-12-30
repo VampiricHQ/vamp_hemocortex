@@ -1,0 +1,66 @@
+namespace vamp_hemocortex
+
+// Use the actual v1 codec so encoded lengths, field tags, cell limits and
+// request overhead cannot diverge between the journal and remote providers.
+priv fn checked_output(move output: sql.BatchOut) -> sql.BatchOut fails { sql.Error } {
+    if output is .Exec { .. } { return move output }
+    let reply = hc_client.wire.Reply.Output(move output)
+    let _ = hc_client.wire.reply(1, reply)?
+    let .Output(value) = move reply else { fail sql.Error.Internal }
+    move value
+}
+
+// The engine searches savepoints from the top. Reusing a caller's token
+// therefore leaves its earlier mark in place after this mark is released.
+priv const RETURN_MARK: u64 = std.u64.MAX
+
+priv fn check_request(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) fails { sql.Error } {
+    // RETURNING executes inside a transaction even for Auto, so account
+    // for its eight-byte handle exactly as the page-backed engine does.
+    let scope = if kind == .Returning { sql.TxScope.In(1) } else { tx }
+    let _ = hc_client.wire.run_frame(1, scope, kind, s, params)?
+}
+
+priv fn bounded_run(store: hemocortex.Store, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val])
+    -> sql.BatchOut needs { std.sys.Fs } fails { sql.Error } {
+    check_request(tx, kind, s, params)?
+    if kind != .Returning {
+        let output = store.run(tx, kind, s, params)?
+        return checked_output(move output)?
+    }
+    if tx is .In(id) {
+        store.save(id, .Save, RETURN_MARK)?
+        errdefer {
+            store.save(id, .Rollback, RETURN_MARK) ?? ()
+            store.save(id, .Release, RETURN_MARK) ?? ()
+        }
+        let result = store.run(tx, kind, s, params)?
+        let checked = checked_output(move result)?
+        store.save(id, .Release, RETURN_MARK)?
+        return move checked
+    }
+    let id = store.begin(.Immediate)?
+    errdefer { store.rollback(id) ?? () }
+    let result = store.run(.In(id), kind, s, params)?
+    let checked = checked_output(move result)?
+    confirmed(try store.commit(id))?
+    move checked
+}
+
+priv fn remote_run(conn: hc_client.Connection, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val])
+    -> sql.BatchOut needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    // The server holds back an autocommit until the reply fits. For explicit
+    // journal transactions the server may discover oversize only at encoding.
+    if kind == .Returning { check_request(tx, kind, s, params)? }
+    if kind == .Returning && tx is .In(id) {
+        conn.save(id, .Save, RETURN_MARK)?
+        errdefer {
+            conn.save(id, .Rollback, RETURN_MARK) ?? ()
+            conn.save(id, .Release, RETURN_MARK) ?? ()
+        }
+        let result = conn.run(tx, kind, s, params)?
+        conn.save(id, .Release, RETURN_MARK)?
+        return move result
+    }
+    conn.run(tx, kind, s, params)?
+}

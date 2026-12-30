@@ -1,0 +1,81 @@
+namespace vamp_hemocortex
+
+// A definitive Busy is a pre-publication conflict. sql.tx_retry also
+// retries Timeout, so a missing commit reply must never cross as Timeout.
+priv fn uncertain(reason: sql.Error) -> bool {
+    reason is .Connection | .Timeout | .Decode | .Internal
+}
+
+priv fn confirmed(result: Result<(), sql.Error>) fails { sql.Error } {
+    if result is .Err(reason) {
+        if uncertain(reason) { fail .Connection }
+        fail reason
+    }
+}
+
+/// The caller's stable operation ID is distinct from the provider's transient
+/// transaction handle. This is a diagnostic, never proof of a durable receipt.
+@derive(Copy, Eq, Show)
+pub enum Receipt {
+    Committed { operation_id: u64, tx_id: u64 },
+    Rejected { operation_id: u64, tx_id: u64, reason: sql.Error },
+    Unknown { operation_id: u64, tx_id: u64 }
+}
+
+priv fn outcome(operation_id: u64, tx_id: u64, result: Result<(), sql.Error>) -> Receipt {
+    match result {
+        .Ok(_) => .Committed { operation_id, tx_id },
+        .Err(reason) if uncertain(reason) => .Unknown { operation_id, tx_id },
+        .Err(reason) => .Rejected { operation_id, tx_id, reason }
+    }
+}
+
+pub service Diagnostics {
+    fn receipt() -> Option<Receipt>
+}
+
+priv fn new_record() -> std.sync.Mutex<Option<Receipt>> {
+    std.sync.Mutex.new<Option<Receipt>>(.None)
+}
+
+priv fn free_record(move record: std.sync.Mutex<Option<Receipt>>) {
+    let _ = std.sync.Mutex.into_inner(move record)
+}
+
+priv fn unresolved(record: std.sync.Mutex<Option<Receipt>>) -> bool {
+    (record.with { mut value => value }) is .Some(.Unknown { .. })
+}
+
+/// Place around one explicit transaction or SQL retry helper. Keep this
+/// layer local to the operation. Rollback cleanup preserves the diagnostic.
+pub layer Observe(operation_id: u64): sql.Db, Diagnostics needs { sql.Db } {
+    let record: std.sync.Mutex<Option<Receipt>> = new_record()
+    defer free_record(move record)
+
+    fn receipt() -> Option<Receipt> { record.with { mut value => value } }
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64)
+        -> sql.BatchOut fails { sql.Error } {
+        if unresolved(record) { fail .Connection }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        if unresolved(record) { fail .Connection }
+        sql.Db.exec_script(s)?
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        if unresolved(record) { fail .Connection }
+        sql.Db.begin(mode)?
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        if unresolved(record) { fail .Connection }
+        let result = try sql.Db.commit(tx_id)
+        record.with { mut value => value = .Some(outcome(operation_id, tx_id, result)) }
+        confirmed(result)?
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        if unresolved(record) { fail .Connection }
+        sql.Db.run_savepoint(tx_id, op, seq)?
+    }
+}

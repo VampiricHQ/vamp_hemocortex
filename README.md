@@ -1,6 +1,6 @@
 # vamp_hemocortex
 
-An opt-in [Vampiric Web](https://github.com/maplepreneur/vampiric-web) database extension for Blood 0.0.24. Use one `sql.Db` interface with an embedded [Hemocortex](https://github.com/maplepreneur/hemocortex) journal or an independent server on IPv4 loopback. Both paths use the same Blood engine. This package is experimental. Keep the current Vampiric default and use a fresh data directory.
+An opt-in [Vampiric Web](https://github.com/maplepreneur/vampiric-web) database extension for Blood 0.0.24. One `sql.Db` interface supports an embedded [Hemocortex](https://github.com/maplepreneur/hemocortex) journal, an embedded page store and a standalone server on IPv4 loopback. Each runs the Blood engine directly. The package is experimental. Keep the current Vampiric default and use fresh data directories.
 
 ## Add to an existing project
 
@@ -25,9 +25,12 @@ Omit a grant for any package already declared as a direct workspace dependency. 
 | Server-owned configuration | Lifetime |
 | --- | --- |
 | `tmp/garden.hcx` | Open once per process. Route worker tasks through this layer so they share the file owner. |
+| `hc:pages:74:tmp/garden` | Open a page directory with database identity 74. Create the directory once with `vamp_hemocortex.create_pages(path)?` before the first open. |
 | `hc://127.0.0.1:4949` | Open one client per database worker. The server alone selects the file path. |
 
 Use `vamp_hemocortex.selected(path)` to route a target, validate it with `target(path)`, then provide the layer. Keep credentials and user input out of the path. The server has no authentication. Only run it on a trusted host.
+
+`vamp_hemocortex.provider()` returns `"hemocortex"`. Match `target(path)` against `.Embedded(file)`, `.Pages { directory, identity }` or `.Server(port)` for the deployment mode. A malformed `hc:` target fails with `.Usage`. Page identities are nonzero decimal u64 values with no leading zeros. The directory component can be absolute or relative and excludes colons, query strings, fragments and trailing slashes. A normal page open requires an existing directory with the matching identity. Keep the complete directory together. For a journal, retain both the `.hcx` file and its `.head` file.
 
 ```blood
 priv fn story_count(path: str) -> i64
@@ -54,15 +57,34 @@ blood build demo_db.main --release -o tmp/demo_db
 tmp/demo_db tmp/garden.hcx 4949
 ```
 
-The [process test](server_tests.blood) builds a server, applies migrations, checks unique and foreign key failures, rolls back a savepoint, stops the server, then opens the same files locally. The small launcher calls the upstream listener and owns the journal until shutdown. Neither the launcher nor the server package is a runtime dependency of the extension.
+The [process test](server_tests.blood) builds a server, checks two independent clients, stops the server during a transaction, then opens the same files locally. The small launcher owns a journal until shutdown. The extension has no runtime dependency on that launcher, PostgreSQL or SQLite.
 
 ## Contract and limits
 
-An immediate writer can wait once for admission. If the engine returns `Busy` before issuing a transaction ID, the adapter releases its lock, sleeps for 8 ms and requests admission once more. The second refusal reaches the caller. This time counts toward request latency. No callback, statement, commit, timeout or uncertain reply is retried.
+The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/maplepreneur/hemocortex/blob/36de8ee33e7f0af83f65c41436eec59bcf43e743/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
 
-- Typed parameters, records, error categories and transaction handles pass through unchanged. Statements are uncached. The Postgres dialect selects placeholder syntax. Review the [SQL subset](https://github.com/maplepreneur/hemocortex/blob/main/engine/sql_engine_tests.blood) before porting schema or queries. The extension cannot open SQLite files or convert an existing database.
-- The server accepts 32 clients, one outstanding command per connection and at most 1 MiB per body. See the [transport limits](https://github.com/maplepreneur/hemocortex/blob/main/server/README.md). Embedded operations do not incur that framing limit.
-- Roll back failed transactions. A dropped write confirmation can mean the transaction committed. Reopen and reconcile by a stable application ID before retrying. Keep both the journal and its `.head` file together and never copy a live store.
-- Use a single migrator before starting workers. SQL support, upgrades, throughput, crash recovery and capacity are still under test.
+Statements are uncached regardless of statement ID. Parameters and results use `sql.Val` for null, Boolean, signed 64-bit integer, finite real, UTF-8 and bytes. Row column order and affected counts are preserved. Duplicate keys return `.UniqueViolation` and missing references return `.ForeignKeyViolation`. The default `run_batch` executes calls in order. Use an explicit transaction when they must commit together.
+
+All three modes enforce a 1 MiB encoded body, at most 1,024 parameters or result columns, 16,384 rows and 65,536 cells per result. Headers and field tags count toward the body limit. The [wire checks](values.blood) account for a transaction handle on `RETURNING`. Oversized requests and results fail with `.Usage`. The embedded journal validates a returning projection before publishing an autocommit. Within an explicit journal or client transaction a returning statement temporarily uses one savepoint. Failure rolls back that statement while retaining earlier work. The embedded page engine checks the projection before staging it.
+
+Keep a transaction on its owning task and connection. Use `.ReadOnly` when beginning read transactions and `sql.ReadOnly` to restrict an entire provider scope. A stale or foreign transaction handle fails with `.Transaction`. Use one migrator before starting workers. The server permits 32 clients with one request outstanding per connection.
+
+## Commit outcomes
+
+If an immediate writer receives `.Busy` before it obtains a handle, the adapter releases its lock, waits 8 ms and requests admission once more. A second refusal reaches the caller. This time counts toward request latency. A proven pre-publication conflict can also return `.Busy` at commit. Blood’s explicit `sql.tx_retry` helper can retry that conflict.
+
+A connection loss, timeout, decode failure or internal error during commit leaves the outcome uncertain. The adapter maps all four to non-retryable `.Connection` because `sql.tx_retry` would retry a timeout. To retain the original application operation ID, wrap one explicit transaction or retry helper with [Observe](errors.blood).
+
+```blood
+provide { vamp_hemocortex.Open(path), vamp_hemocortex.Observe(operation_id) } {
+    let result = try save_vote()
+    let receipt = vamp_hemocortex.Diagnostics.receipt()
+    // Inspect both values before leaving this operation's scope.
+}
+```
+
+The optional diagnostic describes the latest explicit commit attempt. It is absent before the first attempt. Its variants are `.Committed`, `.Rejected` with the original SQL error and `.Unknown`. Each includes `operation_id` and the short-lived `tx_id`. Cleanup rollback preserves the diagnostic. An unknown result blocks further work in the observed scope apart from rollback. Autocommits have no explicit commit diagnostic.
+
+Keep the same operation ID in durable application records written inside the transaction. After an unknown reply, discard the old provider and reconcile those records through a fresh owner or connection. The in-memory diagnostic cannot establish whether the write reached disk. The [adapter tests](adapter_tests.blood) drop a reply after a real durable write and check that a three-attempt SQL helper runs the body just once.
 
 Contributions should include a focused Blood test with fictional data and results from the commands above. This repository uses the [MIT license](LICENSE).
