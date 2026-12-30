@@ -62,6 +62,17 @@ tmp/demo_db tmp/garden.hcx 4949
 
 The [process test](server_tests.blood) builds a server, checks two independent clients, stops the server during a transaction, then opens the same files locally. The small launcher owns a journal until shutdown. The extension has no runtime dependency on that launcher, PostgreSQL or SQLite.
 
+### Verify 0.0.1 compatibility
+
+The [v0.0.1 tag](https://github.com/maplepreneur/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7) fixes the adapter at `80f44d0`. The embedded library, client and bundled `demo_db` use engine revision `860d7cd`. The separate [release server `387212a`](https://github.com/maplepreneur/hemocortex/tree/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69) accepts the same protocol v1 client. To try it, stop the bundled server, run `hc_server tmp/release.hcx 4949` on a fresh journal and connect to `hc://127.0.0.1:4949` after `READY`.
+
+This README includes later documentation-only changes. From a fresh clone, run the TCP, migration and rollback checks against the tagged dependencies.
+
+```sh
+git checkout --detach v0.0.1
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --frozen server_tests.blood transaction_tests.blood
+```
+
 ## Contract and limits
 
 The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/maplepreneur/hemocortex/blob/860d7cdb43cec4db24e9a4a384fb1182da647bab/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
