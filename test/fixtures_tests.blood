@@ -1,0 +1,105 @@
+namespace vamp_hemocortex
+
+priv fn pending_schema() -> Vec<sql.Migration> {
+    let steps = ledger_steps()
+    steps.push(action_migration(3))
+    steps
+}
+
+priv fn vote_action() -> Action { Action { id: 901, fingerprint: "vote/42/11/1" } }
+priv fn bonus_action() -> Action { Action { id: 902, fingerprint: "vote/42/33/2" } }
+
+priv fn vote_part(mut parent: Pending, member: i64, abort: bool) needs { sql.Db } fails { sql.Error } {
+    nested(mut parent, |id: u64, mut changes: Pending| -> () {
+        provide { sql.InTx(id) } {
+            let _ = sql"INSERT INTO votes VALUES (42,$member)".exec()?
+            changes.record(if abort { "discarded" } else { "votes" })?
+            if !abort { changes.record("votes")? }
+            if abort { fail sql.Error.Transaction }
+        }
+    })?
+}
+
+priv fn early_delivery(action: Action) -> Delivery needs { sql.Db } fails { sql.Error } {
+    dispatch(action, |_topic: str| -> bool { false })?
+}
+
+priv fn submit_changes(action: Action, abort: bool)
+    -> ActionResult needs { sql.Db } fails { sql.Error } {
+    transact(action, |id: u64, mut changes: Pending| -> str {
+        provide { sql.InTx(id) } {
+            let _ = sql"INSERT INTO stories VALUES (42,'By moonlight')".exec()?
+            if !((try vote_part(mut changes, 22, true)) is .Err(.Transaction)) { fail sql.Error.Internal }
+            vote_part(mut changes, 11, false)?
+            if !((try early_delivery(action)) is .Err(.Usage)) { fail sql.Error.Internal }
+            if abort { fail sql.Error.Transaction }
+            "applied"
+        }
+    })?
+}
+
+priv fn submit_bonus() -> ActionResult needs { sql.Db } fails { sql.Error } {
+    transact(bonus_action(), |id: u64, mut changes: Pending| -> str {
+        provide { sql.InTx(id) } {
+            let _ = sql"INSERT INTO votes VALUES (42,33)".exec()?
+            changes.record("bonus")?
+            "recorded"
+        }
+    })?
+}
+
+priv fn models_ready() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert migrate(pending_schema())? == 1
+    assert migrate(pending_schema())? == 0
+}
+
+priv fn primary_action() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let key = vote_action()
+    let .Err(reason) = try submit_changes(key, true) else { fail sql.Error.Internal }
+    std.r#test.assert_eq("outer rollback $reason", reason, sql.Error.Transaction)
+    assert reconcile(key)? is .None
+    assert (try dispatch(key, |_topic: str| -> bool { false })) is .Err(.NotFound)
+    assert sql"SELECT COUNT(*) FROM stories".scalar<i64>()? == 0
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 0
+    let receipt = submit_changes(key, false)?
+    assert !receipt.replayed && receipt.response == "applied"
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 1
+    assert sql"SELECT reader FROM votes".scalar<i64>()? == 11
+    let duplicate = submit_changes(key, false)?
+    assert duplicate.replayed && duplicate.response == receipt.response
+    let different = Action { id: 901, fingerprint: "vote/42/22/1" }
+    assert (try submit_changes(different, false)) is .Err(.Usage)
+    assert (try dispatch(different, |_topic: str| -> bool { true })) is .Err(.Usage)
+    let calls = std.sync.Atomic.new<u64>(0)
+    let delivered = dispatch(key, |topic: str| -> bool {
+        let _ = calls.fetch_add(1, .SeqCst)
+        topic == "votes"
+    })?
+    assert delivered.attempted == 1 && delivered.missed == 0
+    assert dispatch(key, |_topic: str| -> bool {
+        let _ = calls.fetch_add(1, .SeqCst)
+        false
+    })?.attempted == 0
+    assert calls.load(.SeqCst) == 1
+}
+
+priv fn missing_reply() needs { sql.Db, std.r#test.Asserts } {
+    provide { LostReply, Observe(902) } {
+        assert (try submit_bonus()) is .Err(.Connection)
+        assert Diagnostics.receipt() is .Some(.Unknown { operation_id: 902, .. })
+    }
+}
+
+priv fn reconcile_bonus() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let row = reconcile(bonus_action())? ?? fail sql.Error.NotFound
+    assert row.response == "recorded" && row.replayed
+    assert submit_bonus()?.replayed
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 2
+    assert sql"SELECT COUNT(*) FROM vamp_actions WHERE claimed=FALSE".scalar<i64>()? == 1
+    let sent = dispatch(bonus_action(), |_topic: str| -> bool { false })?
+    assert sent.attempted == 1 && sent.missed == 1
+    assert submit_bonus()?.replayed
+    assert dispatch(bonus_action(), |_topic: str| -> bool { true })?.attempted == 0
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 2
+    assert sql"SELECT COUNT(*) FROM vamp_actions WHERE claimed=TRUE".scalar<i64>()? == 2
+}

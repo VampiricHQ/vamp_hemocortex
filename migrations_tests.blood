@@ -1,0 +1,71 @@
+namespace vamp_hemocortex
+
+// Fail at the real bound ledger INSERT. First prove that this transaction
+// can see the new table and that the driver supplied a checksum.
+priv service Interruption { fn seen() -> bool }
+
+priv layer InterruptLedger: sql.Db, Interruption needs { sql.Db } {
+    let hit: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    fn seen() -> bool { hit.load(.SeqCst) }
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(id: u64) fails { sql.Error } { sql.Db.commit(id)? }
+    fn rollback(id: u64) fails { sql.Error } { sql.Db.rollback(id)? }
+    fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        sql.Db.run_savepoint(id, op, seq)?
+    }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64)
+        -> sql.BatchOut fails { sql.Error } {
+        if kind == .Exec && s.starts_with("INSERT INTO schema_migrations ") {
+            if params.len() != 3 || params[0] != .Int(2) || params[1] != .Text("ledger's second step") { fail .Usage }
+            let .Text(checksum) = params[2] else { fail .Decode }
+            if checksum.len() != 64 { fail .Decode }
+            let _ = sql.Db.run(tx, .Query, "SELECT id FROM interrupted", [], 0)?
+            hit.store(true, .SeqCst)
+            fail .Connection
+        }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+}
+
+priv fn ledger_steps() -> Vec<sql.Migration> {
+    let steps = schema()
+    steps.push(.{ version: 2, name: "ledger's second step", up: "CREATE TABLE interrupted(id BIGINT PRIMARY KEY)" })
+    steps
+}
+
+priv fn migration_start() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert migrate(schema())? == 1
+    assert migrate(schema())? == 0
+    let changed = schema()
+    changed[0].up = "CREATE TABLE different(id BIGINT)"
+    assert (try migrate(changed)) is .Err(.MigrationMismatch { version: 1 })
+    provide { InterruptLedger } {
+        assert (try migrate(ledger_steps())) is .Err(.Connection)
+        assert Interruption.seen()
+    }
+    assert sql"SELECT COUNT(*) FROM schema_migrations".scalar<i64>()? == 1
+}
+
+priv fn migration_finish() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert (try sql"SELECT id FROM interrupted".scalar_opt<i64>()) is .Err
+    assert migrate(ledger_steps())? == 1
+    assert migrate(ledger_steps())? == 0
+    assert sql"SELECT COUNT(*) FROM schema_migrations".scalar<i64>()? == 2
+    assert sql"SELECT name FROM schema_migrations WHERE version=2".scalar<str>()? == "ledger's second step"
+    assert sql"SELECT COUNT(*) FROM interrupted".scalar<i64>()? == 0
+}
+
+test "V02 interrupted ledger writes discard DDL on both embedded stores" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let pages = "hc:pages:74:${dir.join("pages")?}"
+        create_pages(pages)?
+        for target in [dir.join("migration.hcx")?, pages] {
+            provide { Open(target) } { migration_start()? }
+            provide { Open(target) } { migration_finish()? }
+        }
+    }
+}

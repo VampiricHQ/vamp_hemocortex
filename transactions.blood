@@ -1,0 +1,129 @@
+namespace vamp_hemocortex
+
+/// Reserve the store before sql.migrate creates or reads its ledger.
+/// Each migration is a managed savepoint under this exclusive transaction.
+/// A failure rolls back the pending set, including ledger creation.
+pub fn migrate(steps: [sql.Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
+    if steps.is_empty() { return 0 }
+    sql.tx_with(.Exclusive, |mut tx: sql.Tx| -> u64 {
+        provide { sql.InTx(tx.id()) } { sql.migrate(steps)? }
+    })?
+}
+
+/// Store an application-chosen identity and a canonical request fingerprint.
+/// Keep the same pair across retries. No request values enter diagnostics.
+pub struct Action { pub id: i64, pub fingerprint: str }
+
+pub struct ActionResult { pub response: str, pub replayed: bool }
+@derive(Copy)
+pub struct Delivery { pub attempted: u64 = 0, pub missed: u64 = 0 }
+
+/// A savepoint collects its own topics. Merge only once its release succeeds.
+pub struct Pending { topics: Vec<str> = [] }
+
+pub fn Pending.record(mut changes: Pending, topic: str) fails { sql.Error } {
+    if topic.trim().is_empty() || topic.len() > 128 || topic.contains("\0") { fail .Usage }
+    if changes.topics.contains(topic) { return }
+    if changes.topics.len() >= 32 { fail .Usage }
+    changes.topics.push(topic.clone())
+}
+
+pub fn action_migration(version: i64) -> sql.Migration {
+    sql.Migration { version, name: "vampiric action receipts", up: "
+        CREATE TABLE vamp_actions (
+            operation BIGINT PRIMARY KEY, request_key TEXT NOT NULL,
+            response TEXT NOT NULL, topics TEXT NOT NULL, claimed BOOLEAN NOT NULL
+        )" }
+}
+
+@derive(sql.Row)
+priv struct Saved { request_key: str, response: str, topics: str, claimed: bool }
+
+priv fn saved(action: Action) -> Option<Saved> needs { sql.Db } fails { sql.Error } {
+    if action.id <= 0 || action.fingerprint.trim().is_empty() || action.fingerprint.len() > 256 { fail .Usage }
+    let row = sql"SELECT request_key,response,topics,claimed FROM vamp_actions
+        WHERE operation=${action.id}".query_opt<Saved>()? ?? return .None
+    if row.request_key != action.fingerprint { fail .Usage }
+    .Some(row)
+}
+
+/// Call on a fresh authoritative session after the previous writer stops.
+/// Absence alone on a stale snapshot never authorizes a retry.
+pub fn reconcile(action: Action) -> Option<ActionResult> needs { sql.Db } fails { sql.Error } {
+    let row = saved(action)? ?? return .None
+    .Some(ActionResult { response: row.response, replayed: true })
+}
+
+priv fn remember(action: Action, response: str, changes: Pending) needs { sql.Db } fails { sql.Error } {
+    if response.len() > 8192 { fail .Usage }
+    let topics = std.json.encode(changes.topics)
+    if sql"INSERT INTO vamp_actions (operation,request_key,response,topics,claimed)
+        VALUES (${action.id},${action.fingerprint},$response,$topics,FALSE)".exec()? != 1 { fail .Internal }
+}
+
+/// Use under sql.InTx in transact. Bind the supplied ID with sql.InTx
+/// inside the callback. Only a released savepoint merges its changes.
+@inline
+pub fn nested(mut parent: Pending, body: |u64, mut Pending| -> () fails E)
+    needs { sql.Db } fails { sql.Error, E } {
+    let id = sql.Db.begin(.Deferred)?
+    errdefer { sql.Db.rollback(id) ?? () }
+    let inner = Pending {}
+    body(id, mut inner)?
+    let combined = parent.clone()
+    for topic in inner.topics { combined.record(topic)? }
+    sql.Db.commit(id)?
+    parent = move combined
+}
+
+/// The action, result and pending topics have one commit boundary. Bind
+/// sql.InTx(id) in the callback. A replay returns the saved response.
+@inline
+pub fn transact(action: Action, body: |u64, mut Pending| -> str fails E)
+    -> ActionResult needs { sql.Db } fails { sql.Error, E } {
+    let id = sql.Db.begin(.Immediate)?
+    errdefer { sql.Db.rollback(id) ?? () }
+    let existing = provide { sql.InTx(id) } { reconcile(action)? }
+    let result = if existing is .Some(previous) { previous }
+    else {
+        let pending = Pending {}
+        let response = body(id, mut pending)?
+        provide { sql.InTx(id) } { remember(action, response, pending)? }
+        ActionResult { response, replayed: false }
+    }
+    sql.Db.commit(id)?
+    result
+}
+
+// A managed InTx does not allow scripts. Validate this boundary using an
+// empty script before claiming anything, so a savepoint release cannot be
+// mistaken for an outer commit. No private SQL coordination hooks are used.
+priv fn claim(action: Action) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.Db.exec_script("")?
+    sql.tx_write(|mut tx: sql.Tx| -> Vec<str> {
+        provide { sql.InTx(tx.id()) } {
+            let row = saved(action)? ?? fail sql.Error.NotFound
+            if row.claimed { Vec.new<str>() }
+            else {
+                let topics = std.json.decode<Vec<str>>(row.topics) ?? fail sql.Error.Decode
+                if sql"UPDATE vamp_actions SET claimed=TRUE WHERE operation=${action.id} AND claimed=FALSE".exec()? != 1 {
+                    fail sql.Error.Transaction
+                }
+                topics
+            }
+        }
+    })?
+}
+
+/// At most one dispatch attempt per committed topic. An unsuccessful
+/// notification is counted separately and never causes the action to rerun.
+@inline
+pub fn dispatch(action: Action, notify: |str| -> bool) -> Delivery needs { sql.Db } fails { sql.Error } {
+    let topics = claim(action)?
+    let counts = Delivery {}
+    for topic in topics {
+        counts.attempted += 1
+        if !notify(topic) { counts.missed += 1 }
+    }
+    counts
+}

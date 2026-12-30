@@ -1,0 +1,115 @@
+namespace vamp_hemocortex
+
+priv fn event_round(path: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.r#test.Asserts } fails { sql.Error } {
+    provide { Open(path) } {
+        let _ = migrate(ledger_steps())?
+        sequence_contract()?
+        models_ready()?
+        primary_action()?
+        missing_reply()
+    }
+    provide { Open(path) } { reconcile_bonus()? }
+}
+
+test "V02 rollback, release and durable delivery decisions survive both embedded reopens" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let pages = "hc:pages:45:${dir.join("pages")?}"
+        create_pages(pages)?
+        event_round(dir.join("actions.hcx")?)?
+        event_round(pages)?
+    }
+}
+
+priv fn sequence_contract() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE log_entries(id BIGINT PRIMARY KEY)")?
+    let insert = "INSERT INTO log_entries VALUES ($$1)"
+    let ops: Vec<sql.BatchOp> = [
+        .{ kind: .Exec, sql: insert.clone(), params: [.Int(1)] },
+        .{ kind: .Exec, sql: insert.clone(), params: [.Int(1)] },
+        .{ kind: .Exec, sql: insert.clone(), params: [.Int(2)] }
+    ]
+    provide { sql.QueryBudget(2) } {
+        assert (try sql.Db.run_batch(.Auto, ops)) is .Err(.Usage)
+        assert sql.QueryBudgetCtrl.used() == 0
+    }
+    assert sql"SELECT COUNT(*) FROM log_entries".scalar<i64>()? == 0
+    // A top-level sequential batch stops on its first failure. Its successful
+    // prefix is visible unless the caller wraps the batch in a transaction.
+    assert (try sql.Db.run_batch(.Auto, ops)) is .Err(.UniqueViolation)
+    assert sql"SELECT id FROM log_entries".scalar<i64>()? == 1
+    let script = "INSERT INTO log_entries VALUES (2); INSERT INTO log_entries VALUES (1)"
+    assert (try sql.exec_script(script)) is .Err(.UniqueViolation)
+    assert sql"SELECT COUNT(*) FROM log_entries".scalar<i64>()? == 1
+    let tx = sql.Db.begin(.Immediate)?
+    provide { sql.InTx(tx), sql.QueryBudget(3) } {
+        let pair: Vec<sql.BatchOp> = [
+            .{ kind: .Exec, sql: insert.clone(), params: [.Int(2)] },
+            .{ kind: .Query, sql: "SELECT id FROM log_entries ORDER BY id", params: [] }
+        ]
+        let results = sql.Db.run_batch(.Auto, pair)?
+        assert results.len() == 2 && results[0] == (.Exec { changes: 1 })
+        let .Rows { rows } = results[1] else { fail sql.Error.Internal }
+        assert rows.items.len() == 2
+        assert (try sql.exec_script("INSERT INTO log_entries VALUES (3)")) is .Err(.Usage)
+        assert sql.QueryBudgetCtrl.used() == 3
+        assert (try sql"DELETE FROM log_entries".exec()) is .Err(.Usage)
+    }
+    sql.Db.rollback(tx)?
+    assert sql"SELECT COUNT(*) FROM log_entries".scalar<i64>()? == 1
+}
+
+@timeout(ms: 240_000)
+test "V02 serialized migrators, interrupted DDL, batch boundaries and notifications through real TCP" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live,
+              std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let exe = dir.join("server")?
+        let build = std.sys.command("blood")
+        build.args = ["build", "demo_db.main", "--frozen", "--slot", "adapter-v02-server", "-o", exe.clone()]
+        build.timeout_ns = 180_000_000_000
+        let result = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        let path = dir.join("events.hcx")?
+        let cmd = std.sys.command(exe)
+        cmd.args = [path.clone(), "0"]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer child.abort()
+        let port = ready(mut child)?
+        let url = "hc://127.0.0.1:$port"
+        provide { Open(url) } {
+            let active = sql.Db.begin(.ReadOnly)?
+            provide { Open(url) } { assert (try migrate(schema())) is .Err(.Busy) }
+            sql.Db.rollback(active)?
+            migration_start()?
+        }
+        provide { Open(url) } {
+            migration_finish()?
+            sequence_contract()?
+            models_ready()?
+            primary_action()?
+            missing_reply()
+        }
+        provide { Open(url) } { reconcile_bonus()? }
+        std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+        assert child.wait_within(3_000_000_000)? == .Some(.Code(0))
+        provide { Open(path) } {
+            assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 2
+            assert sql"SELECT COUNT(*) FROM vamp_actions WHERE claimed=TRUE".scalar<i64>()? == 2
+        }
+    }
+}
+
+test "V02 topic bounds reject invalid or excessive changes and keep first appearance order" {
+    let pending = Pending {}
+    assert (try pending.record(" ")) is .Err(.Usage)
+    assert (try pending.record("a\0b")) is .Err(.Usage)
+    assert (try pending.record(std.text.repeat("a", 129))) is .Err(.Usage)
+    for i in 0u64..32 { pending.record("topic-$i")? }
+    pending.record("topic-0")?
+    assert pending.topics.len() == 32 && pending.topics[0] == "topic-0" && pending.topics[31] == "topic-31"
+    assert (try pending.record("overflow")) is .Err(.Usage)
+}

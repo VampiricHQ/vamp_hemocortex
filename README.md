@@ -61,7 +61,7 @@ The [process test](server_tests.blood) builds a server, checks two independent c
 
 ## Contract and limits
 
-The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/maplepreneur/hemocortex/blob/36de8ee33e7f0af83f65c41436eec59bcf43e743/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
+The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/maplepreneur/hemocortex/blob/fe67d896f6329e5911885aa32f963a9dbc2be930/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
 
 Statements are uncached regardless of statement ID. Parameters and results use `sql.Val` for null, Boolean, signed 64-bit integer, finite real, UTF-8 and bytes. Row column order and affected counts are preserved. Duplicate keys return `.UniqueViolation` and missing references return `.ForeignKeyViolation`. The default `run_batch` executes calls in order. Use an explicit transaction when they must commit together.
 
@@ -86,5 +86,34 @@ provide { vamp_hemocortex.Open(path), vamp_hemocortex.Observe(operation_id) } {
 The optional diagnostic describes the latest explicit commit attempt. It is absent before the first attempt. Its variants are `.Committed`, `.Rejected` with the original SQL error and `.Unknown`. Each includes `operation_id` and the short-lived `tx_id`. Cleanup rollback preserves the diagnostic. An unknown result blocks further work in the observed scope apart from rollback. Autocommits have no explicit commit diagnostic.
 
 Keep the same operation ID in durable application records written inside the transaction. After an unknown reply, discard the old provider and reconcile those records through a fresh owner or connection. The in-memory diagnostic cannot establish whether the write reached disk. The [adapter tests](adapter_tests.blood) drop a reply after a real durable write and check that a three-attempt SQL helper runs the body just once.
+
+## Migrations and durable actions
+
+Call `vamp_hemocortex.migrate(steps)` on the outer provider at startup. It takes an exclusive transaction before Blood’s `sql.migrate` opens and reads the version ledger. A competing session can receive `.Busy`. Each migration runs inside a managed savepoint. A failure rolls back the complete pending set, including its DDL and checksum inserts. Previously committed versions remain intact. Plain `sql.migrate` remains available to callers that arrange their own single migrator.
+
+Ordinary `sql.Db.run_batch` executes statements in order and stops on error. Earlier autocommits remain visible. Wrap the batch in a transaction for atomicity. An `exec_script` call on the outer provider is atomic. Managed `sql.InTx` scopes reject scripts. The [boundary tests](transaction_tests.blood) also exercise `sql.QueryBudget`.
+
+Append `vamp_hemocortex.action_migration(next_version)` to the application’s migration list to install the optional action ledger. Choose a positive signed 64-bit action ID and a stable, nonsecret fingerprint of the entire request. Keep both unchanged across retries. The adapter stores the request fingerprint, response and pending topics in the same transaction as the mutation.
+
+```blood
+priv fn save(action: vamp_hemocortex.Action) -> vamp_hemocortex.ActionResult
+    needs { sql.Db } fails { sql.Error } {
+    vamp_hemocortex.transact(action, |id: u64, mut pending: vamp_hemocortex.Pending| -> str {
+        provide { sql.InTx(id) } {
+            let _ = sql"INSERT INTO votes VALUES (42,11)".exec()?
+            pending.record("votes")?
+            "applied"
+        }
+    })?
+}
+```
+
+Bind the supplied handle with `sql.InTx(id)` inside each callback. Use `vamp_hemocortex.nested(mut pending, callback)` under that binding for a managed savepoint. Each inner callback gets its own handle and pending topics. A successful release merges the topics once in order. Either an inner rollback or an outer rollback discards the corresponding changes. See the [working fixture](test/fixtures_tests.blood).
+
+Reusing the same identity returns the stored response and sets `replayed` without running the mutation again. A changed fingerprint for an existing ID returns `.Usage`. Fingerprints are bounded at 256 bytes, responses at 8,192 bytes, and each action can collect 32 distinct nonblank topics of at most 128 bytes each.
+
+After an uncertain reply, wait for the old writer to stop and call `vamp_hemocortex.reconcile(action)` on a fresh, authoritative provider. A stored result confirms the original commit. Only confirmed absence permits a new attempt. The write helper checks for an existing record under the writer reservation before calling the mutation.
+
+After confirmation, call `vamp_hemocortex.dispatch(action, notify)` outside transaction and retry callbacks. The function accepts a `|str| -> bool` notifier. It durably claims the topics, commits, then invokes the notifier for each unique topic. Its `Delivery` reports attempted and missed notifications separately. A failed notification never reruns the mutation. This implements at most one delivery attempt. A crash after the claim, or a lost claim acknowledgment, can leave a topic undelivered. Applications that require eventual delivery need an acknowledged delivery protocol with idempotent recipients.
 
 Contributions should include a focused Blood test with fictional data and results from the commands above. This repository uses the [MIT license](LICENSE).
