@@ -30,7 +30,7 @@ Omit a grant for any package already declared as a direct workspace dependency. 
 
 Use `vamp_hemocortex.selected(path)` to route a target, validate it with `target(path)`, then provide the layer. Keep credentials and user input out of the path. The server has no authentication. Only run it on a trusted host.
 
-`vamp_hemocortex.provider()` returns `"hemocortex"`. Match `target(path)` against `.Embedded(file)`, `.Pages { directory, identity }` or `.Server(port)` for the deployment mode. A malformed `hc:` target fails with `.Usage`. Page identities are nonzero decimal u64 values with no leading zeros. The directory component can be absolute or relative and excludes colons, query strings, fragments and trailing slashes. A normal page open requires an existing directory with the matching identity. Keep the complete directory together. For a journal, retain both the `.hcx` file and its `.head` file.
+`vamp_hemocortex.provider()` returns `"hemocortex"`. Match `target(path)` against `.Embedded(file)`, `.Pages { directory, identity }` or `.Server(port)` for the deployment mode. A malformed `hc:` target fails with `.Usage`. Page identities are nonzero decimal u64 values with no leading zeros. The directory component can be absolute or relative and excludes colons, query strings, fragments and trailing slashes. A normal page open requires an existing directory with the matching identity. Keep the complete directory together. For a journal, retain the `.hcx` file and its entire `.head` directory, including the empty marker. Existing version 1 databases retain their `.head` file. Only copy a closed database. Use matching engine revisions when switching between embedded and server.
 
 ```blood
 priv fn story_count(path: str) -> i64
@@ -61,7 +61,7 @@ The [process test](server_tests.blood) builds a server, checks two independent c
 
 ## Contract and limits
 
-The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/maplepreneur/hemocortex/blob/fe67d896f6329e5911885aa32f963a9dbc2be930/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
+The `.Postgres` dialect selects the Blood SQL builder’s numbered parameters. It makes no claim of PostgreSQL protocol or server compatibility. See the pinned [SQL subset](https://github.com/maplepreneur/hemocortex/blob/860d7cdb43cec4db24e9a4a384fb1182da647bab/spec/sql.md) for the grammar. Use the common table and index definitions, bound inserts, updates, deletes, `RETURNING`, selects, supported joins, grouping, ordering and paging. Use the transaction API for transaction control. PostgreSQL-specific extension values fail with `.Usage`. Avoid server-specific helpers, settings, casts and catalog queries.
 
 Statements are uncached regardless of statement ID. Parameters and results use `sql.Val` for null, Boolean, signed 64-bit integer, finite real, UTF-8 and bytes. Row column order and affected counts are preserved. Duplicate keys return `.UniqueViolation` and missing references return `.ForeignKeyViolation`. The default `run_batch` executes calls in order. Use an explicit transaction when they must commit together.
 

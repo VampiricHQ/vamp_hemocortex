@@ -7,11 +7,11 @@ Package {
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "hemocortex", source: .Git {
             url: "https://github.com/maplepreneur/hemocortex.git",
-            rev: "fe67d896f6329e5911885aa32f963a9dbc2be930", path: "engine"
+            rev: "860d7cdb43cec4db24e9a4a384fb1182da647bab", path: "engine"
         }, caps: [.Fs, .Clock] },
         Dep { name: "hc_server", source: .Git {
             url: "https://github.com/maplepreneur/hemocortex.git",
-            rev: "fe67d896f6329e5911885aa32f963a9dbc2be930", path: "server"
+            rev: "860d7cdb43cec4db24e9a4a384fb1182da647bab", path: "server"
         }, caps: [.Clock, .Fs, .Net, .Stdio, .Process, .Env] }
     ]
 }
