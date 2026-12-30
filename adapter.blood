@@ -130,17 +130,16 @@ pub layer Open(path: str): sql.Db needs { std.sys.Fs, std.sys.Net, std.sys.Poll,
     }
 
     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
-        let result = backend.with { mut slot => access(mut slot, .Begin, |store| try store.begin(mode),
-            |pages| try pages.begin(mode), |conn| try conn.begin(mode)) }
-        if mode == .Immediate && result is .Err(.Busy) {
-            // Let the existing writer run outside the adapter lock. This
-            // is a definitive refusal before a transaction ID was issued.
-            std.sys.Clock.sleep(std.time.millis(8))
-            let again = backend.with { mut slot => access(mut slot, .Begin, |store| try store.begin(mode),
+        // The first attempt never sleeps. Only a definitive immediate-writer
+        // refusal can reach another attempt, with no handle or body to replay.
+        // Sleep outside the mutex for at most 120 ms of requested delay.
+        for delay in [0i64, 8, 16, 32, 64] {
+            if delay != 0 { std.sys.Clock.sleep(std.time.millis(delay)) }
+            let result = backend.with { mut slot => access(mut slot, .Begin, |store| try store.begin(mode),
                 |pages| try pages.begin(mode), |conn| try conn.begin(mode)) }
-            return again?
+            if mode != .Immediate || !(result is .Err(.Busy)) { return result? }
         }
-        result?
+        fail .Busy
     }
 
     fn commit(tx_id: u64) fails { sql.Error } {

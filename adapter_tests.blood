@@ -66,11 +66,12 @@ test "embedded migrations, typed writes and savepoint rollback survive reopening
     }
 }
 
-test "one bounded admission wait precedes any write callback and never retries a failed body" {
+test "immediate admission stops at 120 ms and never retries a body, a commit or a different mode" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         provide { Open(dir.join("wait.hcx")?) } {
+            sql.exec_script("CREATE TABLE admissions(id INTEGER PRIMARY KEY)")?
             let id = sql.Db.begin(.Immediate)?
             let before = std.sys.Clock.now()
             let calls = std.sync.Atomic.new<u64>(0)
@@ -78,17 +79,28 @@ test "one bounded admission wait precedes any write callback and never retries a
                 let _ = calls.fetch_add(1, .SeqCst)
             })
             assert refused is .Err(.Busy)
-            assert calls.load(.SeqCst) == 0 && std.sys.Clock.now() - before == 8_000_000
+            assert calls.load(.SeqCst) == 0 && std.sys.Clock.now() - before == 120_000_000
             assert (try sql.Db.begin(.Exclusive)) is .Err(.Busy)
+            assert (try sql.Db.run(.Auto, .Returning, "INSERT INTO admissions VALUES (1) RETURNING id", [], 0)) is .Err(.Busy)
             sql.Db.rollback(id)?
-            let body = try sql.tx_write(|mut _tx: sql.Tx| -> () {
+            let exclusive = sql.Db.begin(.Exclusive)?
+            assert (try sql.Db.begin(.ReadOnly)) is .Err(.Busy)
+            assert (try sql.Db.begin(.Deferred)) is .Err(.Busy)
+            sql.Db.rollback(exclusive)?
+            let body = try sql.tx_write(|mut tx: sql.Tx| -> () {
                 let _ = calls.fetch_add(1, .SeqCst)
+                let _ = sql.Db.run(.In(tx.id()), .Exec, "INSERT INTO admissions VALUES (2)", [], 0)?
                 fail sql.Error.Busy
             })
             assert body is .Err(.Busy)
-            assert calls.load(.SeqCst) == 1 && std.sys.Clock.now() - before == 8_000_000
-            let last = sql.Db.begin(.Immediate)?
-            sql.Db.rollback(last)?
+            assert calls.load(.SeqCst) == 1 && sql"SELECT COUNT(*) FROM admissions".scalar<i64>()? == 0
+            let stale = sql.Db.begin(.Deferred)?
+            let _ = sql.Db.run(.In(stale), .Exec, "INSERT INTO admissions VALUES (3)", [], 0)?
+            assert sql"INSERT INTO admissions VALUES (4)".exec()? == 1
+            assert (try sql.Db.commit(stale)) is .Err(.Busy)
+            sql.Db.rollback(stale)?
+            assert sql"SELECT id FROM admissions".scalar<i64>()? == 4
+            assert std.sys.Clock.now() - before == 120_000_000
         }
     }
 }

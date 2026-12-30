@@ -6,6 +6,8 @@ An opt-in [Vampiric Web](https://github.com/VampiricHQ/web) database extension f
 
 The experimental [v0.0.1 adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/v0.0.1) pins both transports to [Hemocortex 860d7cd](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). The [application comparison](https://github.com/VampiricHQ/hemocortex/tree/19c2e35ec08f5a5d766d01972a8395913bea327d/bench/journeys) used the same adapter revision.
 
+The development branch uses [Hemocortex e68344c](https://github.com/VampiricHQ/hemocortex/tree/e68344cb275d5faeff741c2b19ef74a5cbe32e75/bench/commits/append) for the embedded engine, client and standalone process. It includes incremental index and foreign key maintenance for bulk appends. Its writer admission policy also differs from the tagged preview.
+
 A generated Vampiric app already depends on `sql`. Before adding this package, put these entries in the existing `grants` list in `workspace.blood` for the two transitive dependencies.
 
 ```blood
@@ -66,7 +68,7 @@ The [process test](server_tests.blood) builds a server, checks two independent c
 
 The [v0.0.1 tag](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7) fixes the adapter at `80f44d0`. The embedded library, client and bundled `demo_db` use engine revision `860d7cd`. The separate [release server `387212a`](https://github.com/VampiricHQ/hemocortex/tree/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69) accepts the same protocol v1 client. To try it, stop the bundled server, run `hc_server tmp/release.hcx 4949` on a fresh journal and connect to `hc://127.0.0.1:4949` after `READY`.
 
-This README includes later documentation-only changes. From a fresh clone, run the TCP, migration and rollback checks against the tagged dependencies.
+The development branch changes immediate writer admission. To reproduce the original release checks, run the TCP, migration and rollback tests from a fresh clone at the tag.
 
 ```sh
 git checkout --detach v0.0.1
@@ -83,9 +85,15 @@ All three modes enforce a 1 MiB encoded body, at most 1,024 parameters or result
 
 Keep a transaction on its owning task and connection. Use `.ReadOnly` when beginning read transactions and `sql.ReadOnly` to restrict an entire provider scope. A stale or foreign transaction handle fails with `.Transaction`. Use one migrator before starting workers. The server permits 32 clients with one request outstanding per connection.
 
+## Writer admission
+
+The development adapter tries `begin(.Immediate)` immediately. Only a definitive `.Busy` before a transaction handle exists permits another attempt. It releases the adapter lock before each wait of 8, 16, 32 and 64 ms. The fifth refusal returns `.Busy` without entering the transaction body. The requested waits total at most 120 ms per call. Scheduling, transport and database work can add time. The entire call counts toward request latency. The v0.0.1 tag waits once for 8 ms.
+
+All other modes and errors return without an admission retry. This policy never replays a statement, transaction body or commit. The [TCP test](server_tests.blood) uses two real sessions and a controlled clock to release a writer at each wait boundary and confirm that the contender writes once.
+
 ## Commit outcomes
 
-If an immediate writer receives `.Busy` before it obtains a handle, the adapter releases its lock, waits 8 ms and requests admission once more. A second refusal reaches the caller. This time counts toward request latency. A proven pre-publication conflict can also return `.Busy` at commit. Blood’s explicit `sql.tx_retry` helper can retry that conflict.
+A proven pre-publication conflict can also return `.Busy` at commit. Blood’s explicit `sql.tx_retry` helper can retry that conflict.
 
 A connection loss, timeout, decode failure or internal error during commit leaves the outcome uncertain. The adapter maps all four to non-retryable `.Connection` because `sql.tx_retry` would retry a timeout. To retain the original application operation ID, wrap one explicit transaction or retry helper with [Observe](errors.blood).
 

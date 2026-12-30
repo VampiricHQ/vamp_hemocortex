@@ -21,6 +21,57 @@ priv fn ready(mut child: std.sys.IoChild) -> u16 needs { std.sys.Clock } fails {
 }
 
 
+priv linear struct Holder { writer: hc_client.Connection, tx: u64 }
+
+priv fn hold_writer(port: u16) -> std.sync.Mutex<Holder>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let writer = hc_client.Connection.open(port)?
+    errdefer hc_client.Connection.close(move writer)
+    let tx = writer.begin(.Immediate)?
+    std.sync.Mutex.new(Holder { writer: move writer, tx })
+}
+
+priv fn close_holder(move state: std.sync.Mutex<Holder>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Holder { writer, .. } = std.sync.Mutex.into_inner(move state)
+    hc_client.Connection.close(move writer)
+}
+
+// Only the contender uses this clock. A requested sleep advances virtual
+// time and releases the first connection's writer at a precise step.
+priv layer ReleaseAt(port: u16, deadline: u64): std.sys.Clock
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let state: std.sync.Mutex<Holder> = hold_writer(port)?
+    defer close_holder(move state)
+    fn sleep(delay: std.time.Duration) {
+        std.sys.Clock.sleep(delay)
+        if std.sys.Clock.now() == deadline {
+            state.with { mut holder => let _ = try holder.writer.rollback(holder.tx) }
+        }
+    }
+    ..
+}
+
+priv fn write_once(delay: u64) needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let calls = std.sync.Atomic.new<u64>(0)
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = calls.fetch_add(1, .SeqCst)
+        let _ = sql.Db.run(.In(tx.id()), .Exec, "INSERT INTO handoffs VALUES (?)", [.Int(delay.to_i64())], 0)?
+    })?
+    assert calls.load(.SeqCst) == 1
+}
+
+priv fn writer_handoff(url: str, port: u16)
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.r#test.Asserts } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE handoffs(id INTEGER PRIMARY KEY)")?
+    for delay in [8_000_000u64, 24_000_000, 56_000_000, 120_000_000] {
+        let at = std.sys.Clock.now() + delay
+        provide { ReleaseAt(port, at), Open(url) } { write_once(delay)? }
+        assert std.sys.Clock.now() == at
+    }
+    assert sql"SELECT COUNT(*) FROM handoffs".scalar<i64>()? == 4
+}
+
 @timeout(ms: 240_000)
 test "V01 extension preserves types and limits over TCP and reopens the same journal embedded" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live,
@@ -41,6 +92,7 @@ test "V01 extension preserves types and limits over TCP and reopens the same jou
         let port = ready(mut child)?
         let url = "hc://127.0.0.1:$port"
         provide { Open(url) } { submit()?; typed_trace()?; wire_limits()? }
+        provide { std.sys.Clock.Test, Open(url) } { writer_handoff(url, port)? }
         provide { Open(url) } {
             verify()?
             let first = sql.Db.begin(.Deferred)?
@@ -72,6 +124,7 @@ test "V01 extension preserves types and limits over TCP and reopens the same jou
         }
         provide { Open(path) } {
             verify()?
+            assert sql"SELECT COUNT(*) FROM handoffs".scalar<i64>()? == 4
             assert sql"SELECT id FROM bounded".scalar<i64>()? == 1
         }
     }

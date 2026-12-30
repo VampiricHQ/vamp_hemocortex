@@ -8,11 +8,11 @@ Package {
         Dep { name: "hemocortex", source: .Git {
             path: "engine",
             url: "https://github.com/VampiricHQ/hemocortex.git",
-            rev: "860d7cdb43cec4db24e9a4a384fb1182da647bab"
+            rev: "e68344cb275d5faeff741c2b19ef74a5cbe32e75"
         }, caps: [.Fs, .Clock] },
         Dep { name: "hc_client", source: .Git {
             url: "https://github.com/VampiricHQ/hemocortex.git",
-            rev: "860d7cdb43cec4db24e9a4a384fb1182da647bab",
+            rev: "e68344cb275d5faeff741c2b19ef74a5cbe32e75",
             path: "client"
         }, caps: [.Net, .Clock] }
     ]
