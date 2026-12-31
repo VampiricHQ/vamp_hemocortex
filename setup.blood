@@ -1,0 +1,5 @@
+namespace vamp_hemocortex.setup
+
+pub const SUMMARY: str = ""
+
+// The app chooses the database target and owns initialization.
