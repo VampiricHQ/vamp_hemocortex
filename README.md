@@ -1,6 +1,6 @@
 # vamp_hemocortex
 
-An opt-in [Vampiric Web](https://github.com/VampiricHQ/web) database extension for Blood 0.0.24. One `sql.Db` interface supports an embedded [Hemocortex](https://github.com/VampiricHQ/hemocortex) journal, an embedded page store and a standalone server on IPv4 loopback. Each runs the Blood engine directly. The package is experimental. Keep the current Vampiric default and use fresh data directories.
+An opt-in [Vampiric Web](https://github.com/VampiricHQ/web) database extension for Blood 0.0.30. One `sql.Db` interface supports an embedded [Hemocortex](https://github.com/VampiricHQ/hemocortex) journal, an embedded page store and a standalone server on IPv4 loopback. Each runs the Blood engine directly. The package is experimental. Keep the current Vampiric default and use fresh data directories.
 
 ## Add to an existing project
 
@@ -52,7 +52,7 @@ The package grants filesystem, network and clock access. Its [manifest](package.
 
 ## Check the extension
 
-On Linux with Blood 0.0.24 and the native compiler, run from this repository root.
+On Linux with Blood 0.0.30 and the native compiler, run from this repository root.
 
 ```sh
 blood check --frozen
