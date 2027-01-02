@@ -47,6 +47,29 @@ priv fn bounded_run(store: hemocortex.Store, tx: sql.TxScope, kind: sql.BatchKin
     move checked
 }
 
+// The LiveStore uses the same wire checks and RETURNING rollback boundaries
+// as Store. OpenLive holds its SQL gate across this compound operation.
+priv fn bounded_live_run(store: hemocortex.LiveStore, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val])
+    -> sql.BatchOut needs { std.sys.Fs } fails { sql.Error } {
+    check_request(tx, kind, s, params)?
+    if kind != .Returning { return checked_output(store.run(tx, kind, s, params)?)? }
+    if tx is .In(id) {
+        store.save(id, .Save, RETURN_MARK)?
+        errdefer {
+            store.save(id, .Rollback, RETURN_MARK) ?? ()
+            store.save(id, .Release, RETURN_MARK) ?? ()
+        }
+        let checked = checked_output(store.run(tx, kind, s, params)?)?
+        store.save(id, .Release, RETURN_MARK)?
+        return move checked
+    }
+    let id = store.begin(.Immediate)?
+    errdefer { store.rollback(id) ?? () }
+    let checked = checked_output(store.run(.In(id), kind, s, params)?)?
+    confirmed(try store.commit(id))?
+    move checked
+}
+
 priv fn remote_run(conn: hc_client.Connection, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val])
     -> sql.BatchOut needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
     // The server holds back an autocommit until the reply fits. For explicit

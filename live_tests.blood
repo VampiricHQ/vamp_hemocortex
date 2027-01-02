@@ -1,0 +1,98 @@
+namespace vamp_hemocortex
+
+priv const CAPTURE_BYTES: u64 = 1_048_576
+priv const CAPTURE_NS: u64 = 10_000_000_000
+
+// Pause on the first archive output block after the committed prefix is
+// pinned. Later SQL writes must complete while that output is blocked.
+priv layer PauseArchive(ready: std.sync.Channel<bool>, resume: std.sync.Channel<bool>): std.sys.Fs
+    needs { std.sys.Fs } {
+    let first: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(true)
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Fs.write_at(fd, at, bytes)?
+        if first.load(.SeqCst) {
+            first.store(false, .SeqCst)
+            let _ = ready.send(at == 0 && n == 65_536)
+            if !(resume.recv_timeout(5_000_000_000) is .Ok(true)) {
+                fail std.sys.io(.TimedOut, "archive fixture did not resume")
+            }
+        }
+        n
+    }
+    ..
+}
+
+priv fn verify_overlap(journal: str, archive: str, sealed_length: u64,
+    ready: std.sync.Channel<bool>, resume: std.sync.Channel<bool>) -> hemocortex.BackupInfo
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.r#test.Asserts } fails { sql.Error } {
+    provide { PauseArchive(ready, resume), OpenLive(journal) } {
+        scope {
+            let capture = fork { try LiveBackup.capture(archive, CAPTURE_BYTES, CAPTURE_NS) }
+            let paused = ready.recv_timeout(5_000_000_000)
+            let write = try sql.tx_write(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } {
+                    assert sql"INSERT INTO catalogue VALUES (2, 'committed while archive paused')".exec()? == 1
+                }
+            })
+            let _ = resume.send(true)
+            let result = std.tasks.Task.join_ok(move capture)
+            assert paused is .Ok(true) && write is .Ok(_)
+            let result = result?
+            assert result.format == 1 && result.journal_bytes == sealed_length && result.records == 1
+            assert sql"SELECT COUNT(*) FROM catalogue".scalar<i64>()? == 2
+            assert (try LiveBackup.capture(archive, CAPTURE_BYTES, CAPTURE_NS)) is .Err(.Usage)
+            move result
+        }
+    }
+}
+
+test "live adapter allows a SQL commit during native archive output and releases its journal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let journal = temp.join("catalogue.hcx")?
+        let archive = temp.join("archive")?
+        let restored = temp.join("restored")?
+        let ready = std.sync.Channel.new<bool>(1)
+        defer ready.release()
+        let resume = std.sync.Channel.new<bool>(1)
+        defer resume.release()
+        provide { OpenLive(journal) } {
+            let text = std.text.repeat("catalogue", 10_000)
+            sql.exec_script("CREATE TABLE catalogue(id INTEGER PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO catalogue VALUES (1, '$text')")?
+        }
+        let sealed_length = std.sys.Fs.lstat(journal)?.len
+        assert sealed_length > 65_536
+        let stamp = verify_overlap(journal, archive, sealed_length, ready, resume)?
+        assert hemocortex.verify_backup(archive)? == stamp
+        assert hemocortex.restore(archive, restored)? == stamp
+        for file in ["manifest.json", "checkpoint.bin", "committed.wal"] {
+            assert (std.sys.Fs.lstat("$archive/$file")?.mode & 511) == 384
+        }
+        provide { OpenLive("$restored/database.hcx") } {
+            assert sql"SELECT COUNT(*) FROM catalogue".scalar<i64>()? == 1
+            assert sql"SELECT id FROM catalogue".scalar<i64>()? == 1
+        }
+        provide { OpenLive(journal) } {
+            assert sql"SELECT value FROM catalogue WHERE id=2".scalar<str>()? == "committed while archive paused"
+        }
+    }
+}
+
+test "live adapter preserves embedded SQL wire bounds, returning effects and savepoint rollback" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let journal = temp.join("bounded.hcx")?
+        provide { OpenLive(journal) } { typed_trace()?; wire_limits()? }
+        provide { OpenLive(journal) } {
+            assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 1
+            assert sql"SELECT id FROM bounded".scalar<i64>()? == 1
+        }
+        for path in ["hc://127.0.0.1:7201", "hc:pages:5:pages", "database.sqlite3"] {
+            let invalid = try { provide { OpenLive(path) } { let _ = sql.Db.dialect() } }
+            assert invalid is .Err(.Usage)
+        }
+    }
+}

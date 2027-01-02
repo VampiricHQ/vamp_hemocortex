@@ -2,17 +2,17 @@ Package {
     name: "vamp_hemocortex"
     version: "0.0.1"
     caps: [.Fs, .Net, .Clock]
-    test_caps: [.Stdio, .Env, .Fs, .Net, .Clock, .Process]
+    test_caps: [.Stdio, .Env, .Fs, .Net, .Clock, .Process, .Scheduler]
     deps: [
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "hemocortex", source: .Git {
             path: "engine",
             url: "https://github.com/VampiricHQ/hemocortex.git",
-            rev: "57d2f07c2cd5c5a3f2ccc3b18e2c1541ab379c1b"
+            rev: "2c0810900b42b8616b6ce6cf4bade230c9ed6685"
         }, caps: [.Fs, .Clock] },
         Dep { name: "hc_client", source: .Git {
             url: "https://github.com/VampiricHQ/hemocortex.git",
-            rev: "57d2f07c2cd5c5a3f2ccc3b18e2c1541ab379c1b",
+            rev: "2c0810900b42b8616b6ce6cf4bade230c9ed6685",
             path: "client"
         }, caps: [.Net, .Clock] }
     ]

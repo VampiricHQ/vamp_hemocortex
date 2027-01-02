@@ -8,7 +8,7 @@ The CLI skips the [local setup](https://github.com/VampiricHQ/web/blob/main/CONT
 
 The experimental [v0.0.1 adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/v0.0.1) pins both transports to [Hemocortex 860d7cd](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). The [application comparison](https://github.com/VampiricHQ/hemocortex/tree/19c2e35ec08f5a5d766d01972a8395913bea327d/bench/journeys) used the same adapter revision.
 
-The development branch pins the library, client and standalone process to [Hemocortex 57d2f07](https://github.com/VampiricHQ/hemocortex/tree/57d2f07c2cd5c5a3f2ccc3b18e2c1541ab379c1b). Deferred reads share a snapshot until a write or savepoint. The engine can stop early on a short page ordered by a unique integer key. An exact integer IN list can count matching rows directly from index bounds. When a duplicate insert leaves every table and identity unchanged, eligible readers can keep using that snapshot after the durable commit. A first single-row append can keep one insertion position per index. Short-lived readers can use the prior version without forcing the writer to copy the whole catalog. Stable journal and directory syncs still precede acknowledgement. A first update to an indexed score can keep a single private row alongside its index orders. The planner can use a visitor handle index before joining a session to its room when the full join fits its limits. The tagged preview remains unchanged.
+The development branch pins the library, client and standalone process to [Hemocortex 2c08109](https://github.com/VampiricHQ/hemocortex/tree/2c0810900b42b8616b6ce6cf4bade230c9ed6685). Deferred reads share a snapshot until a write or savepoint. The engine can stop early on a short page ordered by a unique integer key. An exact integer IN list can count matching rows directly from index bounds. When a duplicate insert leaves every table and identity unchanged, eligible readers can keep using that snapshot after the durable commit. A first single-row append can keep one insertion position per index. Short-lived readers can use the prior version without forcing the writer to copy the whole catalog. Stable journal and directory syncs still precede acknowledgement. A first update to an indexed score can keep a single private row alongside its index orders. The planner can use a visitor handle index before joining a session to its room when the full join fits its limits. The tagged preview remains unchanged.
 
 A generated Vampiric app already depends on `sql`. Before adding this package, put these entries in the existing `grants` list in `workspace.blood` for the two transitive dependencies.
 
@@ -65,6 +65,11 @@ tmp/demo_db tmp/garden.hcx 4949
 ```
 
 The [process test](server_tests.blood) builds a server, checks two independent clients, stops the server during a transaction, then opens the same files locally. The small launcher owns a journal until shutdown. The extension has no runtime dependency on that launcher, PostgreSQL or SQLite.
+
+## Roadmap
+
+- [x] Expose experimental live journal backups on the development branch through [`OpenLive` and `LiveBackup.capture`](live.blood). A native test pauses the archive writer while SQL commits on the same owner. The restored archive contains the previously pinned commit. Capture requires an embedded journal, a destination directory, a byte limit and a pin deadline.
+- [ ] Qualify the live adapter in downstream deployment and recovery workflows. Page stores and standalone clients use their existing backup paths. The tagged adapter preview is unchanged.
 
 ### Verify 0.0.1 compatibility
 

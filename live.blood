@@ -1,0 +1,65 @@
+namespace vamp_hemocortex
+
+/// One bounded native capture of the committed journal on this open owner.
+/// The result can be verified with the ordinary Hemocortex backup tools.
+pub shareable service LiveBackup {
+    fn capture(directory: str, max_bytes: u64, pin_ns: u64) -> hemocortex.BackupInfo fails { sql.Error }
+}
+
+priv fn open_live_store(path: str) -> hemocortex.LiveStore needs { std.sys.Fs } fails { sql.Error } {
+    let .Embedded(file) = target(path)? else { fail sql.Error.Usage }
+    hemocortex.LiveStore.attach(hemocortex.Store.open(file)?)
+}
+
+/// Install SQL and capture on one embedded journal owner. SQL calls share a
+/// gate so compound RETURNING checks and transaction handling stay intact.
+/// Capture never takes that gate. The engine pins a published journal prefix
+/// and releases its owner while writing the archive.
+pub layer OpenLive(path: str): sql.Db, LiveBackup needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let store: hemocortex.LiveStore = open_live_store(path)?
+    defer hemocortex.LiveStore.close(move store)
+    let sql_gate: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    fn dialect() -> sql.Dialect { .Postgres }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64)
+        -> sql.BatchOut fails { sql.Error } {
+        let result = sql_gate.with { mut _held => try bounded_live_run(store, tx, kind, s, params) }
+        result?
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        if s.len() > hc_client.wire.MAX_BODY - 13 { fail .Usage }
+        let result = sql_gate.with { mut _held => try store.exec_script(s) }
+        result?
+    }
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        for delay in [0i64, 8, 16, 32, 64] {
+            if delay != 0 { std.sys.Clock.sleep(std.time.millis(delay)) }
+            let result = sql_gate.with { mut _held => try store.begin(mode) }
+            if mode != .Immediate || !(result is .Err(.Busy)) { return result? }
+        }
+        fail .Busy
+    }
+
+    fn commit(tx_id: u64) fails { sql.Error } {
+        let result = sql_gate.with { mut _held => try store.commit(tx_id) }
+        confirmed(result)?
+    }
+
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        let result = sql_gate.with { mut _held => try store.rollback(tx_id) }
+        result?
+    }
+
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        if seq == 0 { fail .Usage }
+        let result = sql_gate.with { mut _held => try store.save(tx_id, op, seq) }
+        result?
+    }
+
+    fn capture(directory: str, max_bytes: u64, pin_ns: u64) -> hemocortex.BackupInfo fails { sql.Error } {
+        store.backup_live(directory, max_bytes, pin_ns)?
+    }
+}
